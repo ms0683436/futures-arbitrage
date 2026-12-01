@@ -1,0 +1,8 @@
+/target
+/data/raw/
+/data/live/
+/data/processed/
+__pycache__/
+*.pyc
+.venv/
+/logs/

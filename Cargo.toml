@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/fa-core", "crates/fa-collector", "crates/fa-backtest"]
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

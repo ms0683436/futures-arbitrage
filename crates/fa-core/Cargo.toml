@@ -1,0 +1,9 @@
+[package]
+name = "fa-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde.workspace = true
+anyhow.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
