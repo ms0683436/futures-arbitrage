@@ -6,7 +6,7 @@ import contextlib
 
 import pandas as pd
 
-from fa import mis_analysis, us_index_arb as u
+from fa import mis_analysis, offset_arb, us_index_arb as u
 from fa.data import ROOT
 
 MARK = "## 附錄 A：即時五檔結果（執行時自動更新）"
@@ -44,6 +44,25 @@ def main():
     md += ["", "「報價變寬」指買賣價差超過中位數兩倍的分鐘。美股開盤（台北 22:30）前後，造市商把報價拉寬到"
            "數十至數百點，此時中價沒有意義，會把「全部」標準差灌大；正常報價分鐘的基差其實很穩定。"
            "最可能出現套利的時段，正好是期交所報價最寬、最無法成交的時段。"]
+    with contextlib.redirect_stdout(io.StringIO()):
+        off = offset_arb.main()
+    md += ["", "**A1b. 部位互抵模式：五檔深度、延遲與部分成交下的實際結果（TX/MTX/TMF，NTD）**", "",
+           "觀察到的機會 = 在某次快照中，以五檔 VWAP 計算、扣除進場成本後仍為正；"
+           "實際結果 = 以 IOC 限價單在「延遲後第一個快照」成交，未配對的口數在下一快照以市價平倉。"
+           "每段連續機會只計一次。執行方式：both = 兩腿同時送 IOC；small/big = 先送小（大）契約那一腿的 IOC，"
+           "成交多少再於下一快照以市價對沖另一腿。延遲 0 是理想上界（用看到機會的同一個快照成交）。", ""]
+    if off is not None and not off.empty:
+        md += ["| 配對 | 盤別 | 成本 | 互抵 | 延遲（秒） | 執行 | 機會段數 | 訊號單位 | 成交單位 | 單腿成交 | 觀察到的淨利 | 實際淨利 |",
+               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        off = off[(off.latency_s == 0) & (off.policy == "both") | (off.latency_s > 0)]
+        for r in off.sort_values(["pair", "night", "scen", "offset", "latency_s", "policy"]).itertuples():
+            pol = {"both": "both", "small_first": "small", "big_first": "big"}[r.policy] if r.latency_s > 0 else "—"
+            md.append(f"| {r.pair} | {'夜' if r.night else '日'} | {r.scen} | {'是' if r.offset else '否'} | {r.latency_s:g} | {pol} | "
+                      f"{r.episodes} | {r.units_signalled} | {r.units_filled} | {r.legged} | {r.obs_edge:,.0f} | {r.pnl:,.0f} |")
+        md += ["", f"涵蓋時數：夜盤 {off[off.night].hours.max() if off.night.any() else 0:.1f} 小時、"
+               f"日盤 {off[~off.night].hours.max() if (~off.night).any() else 0:.1f} 小時。未列出的組合代表完全沒有機會。"]
+    else:
+        md += ["（目前資料中沒有任何扣除進場成本後為正的機會。）"]
     md += ["", "**A3. 買賣價差（中位數，點）**", "", "| 合約 | 夜盤 | 快照數 | 價差中位數 | 第 90 百分位 | 買量中位數 | 賣量中位數 |",
            "|---|---|---|---|---|---|---|"]
     for r in mis.itertuples():

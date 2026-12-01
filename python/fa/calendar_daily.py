@@ -104,21 +104,28 @@ def season_signal(p, start_dte, end_dte, direction):
 
 
 def walk_forward(p, cand: dict, train_days=500, step=60, prod="MTX", scen="base"):
-    """cand: name -> position series. Pick best (Sharpe on train window) at each step; OOS concatenation."""
+    """cand: name -> position series. At each step pick the best candidate by training-window
+    Sharpe and use *its positions* on the test window. The stitched position series is then
+    backtested once, so a position carried across a window boundary and every switch between
+    candidates is traded and charged (the earlier version concatenated per-candidate P&L,
+    which could book P&L for a position opened under a different candidate and skip the
+    switching cost)."""
     pnls = {k: backtest(p, v, prod, scen) for k, v in cand.items()}
     P = pd.DataFrame(pnls)
-    out, chosen = [], []
+    pos = pd.Series(0.0, index=p.index)
+    chosen = []
     i = train_days
     while i < len(P):
         tr = P.iloc[i - train_days : i]
         sh = tr.mean() / tr.std().replace(0, np.nan)
         best = sh.idxmax()
         use = best if (sh[best] > 0 and tr[best].sum() > 0) else None
-        te = P.iloc[i : i + step]
-        out.append(te[use] if use else te.iloc[:, 0] * 0)
+        sl = slice(P.index[i], P.index[min(i + step, len(P)) - 1])
+        pos.loc[sl] = cand[use].loc[sl] if use else 0.0
         chosen.append((P.index[i].date(), use))
         i += step
-    return pd.concat(out), chosen, P
+    oos = backtest(p, pos, prod, scen).iloc[train_days:]
+    return oos, chosen, P
 
 
 def stats(x: pd.Series, capital: float):

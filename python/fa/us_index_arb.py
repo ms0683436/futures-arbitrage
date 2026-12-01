@@ -131,7 +131,6 @@ def main():
     r = pd.DataFrame(rows)
     r.to_csv(OUT / "prints_summary.csv", index=False)
     print(r.round(2).T.to_string())
-    print(passive_mm_report(fx).round(2).to_string())
     if qrows:
         q = pd.DataFrame(qrows)
         q.to_csv(OUT / "mis_summary.csv", index=False)
@@ -140,84 +139,9 @@ def main():
 
 
 
-# ----------------------------------------------------------------------------- passive MM + CME hedge
-def passive_mm(prod: str, fx: float, thetas=(2, 3, 5, 8, 12), hedge_delay_s=2, fair_mode="interp"):
-    """Quote TAIFEX leg at fair +/- theta (fair = CME + trailing basis), assume fill when a print
-    trades strictly through our price (we'd have had price priority over the MM), fill at our
-    price, hedge on CME `hedge_delay_s` later. Hold to SOQ (convergence) -> P&L per fill =
-    theta - adverse CME move between quote reference and hedge - all-in cost.
-    fair_mode: 'interp' = CME 1m open->close linear interpolation at the print second (mildly
-    optimistic: uses the minute's close); 'stale' = previous minute close only (pessimistic)."""
-    sym, m_tw, m_us, cme_tick = PAIRS[prod]
-    b = pd.read_csv(ROOT / "data" / "processed" / "bars_1s_us.csv")
-    t = b[(b["prod"] == prod) & (b.leg == 0)].copy()
-    t["ts"] = pd.to_datetime(t.ts - 8 * 3600, unit="s", utc=True)
-    us = yahoo(sym, "1m")
-    us["ts"] = us.ts.astype("datetime64[ns, UTC]")
-    us = us.set_index("ts")
-
-    def cme_at(ts: pd.Series, mode: str) -> np.ndarray:
-        mstart = ts.dt.floor("min")
-        o = us.open.reindex(mstart).values
-        c = us.close.reindex(mstart).values
-        prev_c = us.close.shift(1).reindex(mstart).values
-        if mode == "stale":
-            return prev_c
-        frac = (ts - mstart).dt.total_seconds().values / 60.0
-        return o + (c - o) * frac
-
-    t["cme_q"] = cme_at(t.ts, fair_mode)                       # reference used to set our quote
-    t["cme_h"] = cme_at(t.ts + pd.Timedelta(seconds=hedge_delay_s), "interp")  # hedge price
-    t = t.dropna(subset=["cme_q", "cme_h"])
-    t["basis"] = t.close - t.cme_q
-    t["fair_basis"] = t.basis.rolling(300, min_periods=50).median().shift(1)
-    t = t.dropna(subset=["fair_basis"])
-    cost = roundtrip_cost_pts(prod, t.cme_q.median(), fx) + cme_tick / 2
-    days = sorted(t.trade_date.unique())
-    rows = []
-    for th in thetas:
-        fair = t.cme_q + t.fair_basis
-        sell_fill = t.high > fair + th    # a print strictly above our offer
-        buy_fill = t.low < fair - th
-        # seller: sold at fair+th, buys CME at cme_h -> pnl = (fair+th) - cme_h - fair_basis
-        pnl_s = (fair + th) - t.cme_h - t.fair_basis - cost
-        pnl_b = t.cme_h + t.fair_basis - (fair - th) - cost
-        d = pd.DataFrame({"trade_date": t.trade_date,
-                          "pnl": np.where(sell_fill, pnl_s, 0.0) + np.where(buy_fill, pnl_b, 0.0),
-                          "fills": sell_fill.astype(int) + buy_fill.astype(int),
-                          "net_inv": sell_fill.astype(int) * -1 + buy_fill.astype(int)})
-        g = d.groupby("trade_date").agg(pnl=("pnl", "sum"), fills=("fills", "sum"), inv=("net_inv", "sum")).reindex(days).fillna(0)
-        rows.append((th, g))
-    return rows, cost
-
-
-def passive_mm_report(fx):
-    out = []
-    for prod in PAIRS:
-        for mode in ("interp", "stale"):
-            rows, cost = passive_mm(prod, fx, fair_mode=mode)
-            _, m_tw, _, _ = PAIRS[prod]
-            daily = pd.DataFrame({th: g.pnl for th, g in rows})
-            fills = pd.DataFrame({th: g.fills for th, g in rows})
-            inv = pd.DataFrame({th: g.inv.cumsum() for th, g in rows})
-            # walk-forward theta: train 8 days, test 4
-            oos, i, tr_n = [], 8, 8
-            while i < len(daily):
-                tr = daily.iloc[i - tr_n:i].sum()
-                b = tr.idxmax()
-                te = daily.iloc[i:i + 4]
-                oos.append(te[b] if tr[b] > 0 else te[b] * 0)
-                i += 4
-            oos = pd.concat(oos) if oos else pd.Series(dtype=float)
-            for th in daily.columns:
-                out.append(dict(prod=prod, fair=mode, theta=th, cost_pts=cost, days=len(daily),
-                                fills=int(fills[th].sum()), pnl_pts_per_lot=daily[th].sum(),
-                                pnl_per_fill=daily[th].sum() / max(fills[th].sum(), 1),
-                                ntd_per_lot=daily[th].sum() * m_tw, max_abs_inventory=int(inv[th].abs().max()),
-                                wf_oos_pts=oos.sum(), wf_oos_ntd=oos.sum() * m_tw, wf_oos_days=len(oos)))
-    r = pd.DataFrame(out)
-    r.to_csv(OUT / "passive_mm.csv", index=False)
-    return r
+# Passive market-making + CME hedge lives in fa/unf_mm.py (causal fair price, integer
+# micro hedge, inventory, FX and capital). The first version here used an in-minute
+# interpolation towards the CME minute *close* to set quotes, i.e. look-ahead, and was removed.
 
 
 if __name__ == "__main__":

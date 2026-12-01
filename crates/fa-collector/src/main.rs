@@ -34,7 +34,7 @@ enum Cmd {
     Mis {
         #[arg(long, default_value = "data/live")]
         out: PathBuf,
-        #[arg(long, default_value_t = 1000)]
+        #[arg(long, default_value_t = 500)]
         interval_ms: u64,
         /// Stop after this many minutes (0 = run forever)
         #[arg(long, default_value_t = 0)]
@@ -100,7 +100,11 @@ async fn discover(client: &reqwest::Client, market: &str) -> Result<Vec<String>>
             "MarketType": market, "SymbolType": p.symbol_type, "KindID": p.kind, "CID": p.cid,
             "ExpireMonth": "", "RowSize": "全部", "PageNo": "", "SortColumn": "", "AscDesc": "A"
         });
-        let v: Value = client.post(MIS_LIST).json(&body).send().await?.json().await?;
+        let v: Value = tokio::time::timeout(Duration::from_secs(10), async {
+            client.post(MIS_LIST).json(&body).send().await?.json::<Value>().await
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("discover timed out"))??;
         let list = v["RtData"]["QuoteList"].as_array().cloned().unwrap_or_default();
         // Monthly contracts look like "TXFL6-M"; weekly MTX look like "MX1L6-M"; spot "TXF-P".
         let picked: Vec<String> = list
@@ -174,13 +178,37 @@ async fn run_mis(out: PathBuf, interval_ms: u64, minutes: u64) -> Result<()> {
             }
         }
         let tick_start = std::time::Instant::now();
+        let sent_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0);
         let body = serde_json::json!({ "SymbolID": symbols });
-        let resp = async { client.post(MIS_DETAIL).json(&body).send().await?.json::<Value>().await }.await;
+        // hard overall deadline: a stalled connection must never freeze the collector
+        let resp = match tokio::time::timeout(
+            Duration::from_secs(8),
+            async { client.post(MIS_DETAIL).json(&body).send().await?.json::<Value>().await },
+        )
+        .await
+        {
+            Ok(r) => r.map_err(anyhow::Error::from),
+            Err(_) => Err(anyhow::anyhow!("poll timed out")),
+        };
         let recv_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+        // Heartbeat: one line per poll (ok or not) so the analysis can tell "book unchanged"
+        // from "no data" and measure request round-trip (an upper bound on quote staleness
+        // added by the transport; MIS's own publication cadence is ~0.5-0.7 s on top).
+        {
+            let dir = out.join(&tdate);
+            fs::create_dir_all(&dir)?;
+            let path = dir.join(format!("polls_{tag}.csv"));
+            let new = !path.exists();
+            let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+            if new {
+                writeln!(f, "sent_ns,recv_ns,ok,n_quotes")?;
+            }
+            let n = resp.as_ref().ok().and_then(|v| v["RtData"]["QuoteList"].as_array().map(|a| a.len())).unwrap_or(0);
+            writeln!(f, "{sent_ns},{recv_ns},{},{n}", resp.is_ok() as u8)?;
+        }
         match resp {
             Ok(v) => {
                 let dir = out.join(&tdate);
-                fs::create_dir_all(&dir)?;
                 let path = dir.join(format!("mis_{tag}.csv"));
                 let new = !path.exists();
                 let mut f = OpenOptions::new().create(true).append(true).open(&path)?;

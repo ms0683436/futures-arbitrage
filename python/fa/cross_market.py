@@ -105,32 +105,36 @@ def leadlag_walkforward(df, train=12, test=3):
 # ----------------------------------------------------------------------------- daily pairs
 def daily_pairs():
     fm = finmind_futures_daily("TX")
-    n = fm[(fm.trading_session == "after_market") & fm.contract_date.str.fullmatch(r"\d{6}") & (fm.close > 0)]
+    mon = fm.contract_date.str.fullmatch(r"\d{6}")
+    n = fm[(fm.trading_session == "after_market") & mon & (fm.close > 0)]
     # front = most traded monthly contract per night session
     n = n.sort_values("volume").groupby("date").last()
     tx = n.close.rename("tx")
     tx.index = pd.to_datetime(tx.index)
+    # execution price: the next tradable TX price after the 05:00 night close is the 08:45 day
+    # session open of the same date (same contract)
+    d = fm[(fm.trading_session == "position") & mon & (fm.open > 0)][["date", "contract_date", "open"]]
+    key = n.reset_index()[["date", "contract_date"]]
+    o = key.merge(d, on=["date", "contract_date"], how="left").set_index("date")["open"]
+    o.index = pd.to_datetime(o.index)
     # TX night close at 05:00 Taipei on date D ~= US close of D-1 (16:00/17:00 ET)
     us = {}
     for s in ["NQ=F", "ES=F", "^SOX"]:
         y = yahoo(s, "1d")
         y["d"] = (y.ts.dt.tz_convert("America/New_York").dt.normalize().dt.tz_localize(None)) + pd.Timedelta(days=1)
         us[s] = y.set_index("d").close
-    df = pd.DataFrame({"tx": tx, **us}).dropna()
-    # The US date D-1 + 1 may land on a weekend/holiday mismatch; inner join handles it.
+    df = pd.DataFrame({"tx": tx, "tx_open": o, **us}).dropna()
     return df
 
 
-def pairs_backtest(df, us_col, win, k, cost_pts=5.5):
-    """Spread z-score on log prices with rolling OLS hedge (past window only). Trade 1 unit
-    = TX-equivalent long/short vs US hedge notionally matched; costs in TX points per round trip
-    (MTX both sides + spread + US leg approx)."""
+def pairs_positions(df, us_col, win, k):
+    """Spread z-score on log prices with rolling OLS hedge (past window only). Returns the
+    position decided at each night close and the next day's hedged log spread change."""
     lx, ly = np.log(df.tx), np.log(df[us_col])
     beta = lx.rolling(win).cov(ly) / ly.rolling(win).var()
     alpha = lx.rolling(win).mean() - beta * ly.rolling(win).mean()
     spr = lx - (alpha + beta * ly)
     z = (spr - spr.rolling(win).mean()) / spr.rolling(win).std()
-    # decide at day t (night close), trade next session; P&L = -pos * d(spread) (in log ~ % of TX)
     pos = pd.Series(0.0, index=df.index)
     cur = 0.0
     for i, (dt, zz) in enumerate(z.items()):
@@ -138,40 +142,78 @@ def pairs_backtest(df, us_col, win, k, cost_pts=5.5):
             cur = 0.0
         elif cur == 0 and abs(zz) > k:
             cur = -np.sign(zz)
-        elif cur != 0 and np.sign(zz) != -cur:
-            pass
         elif cur != 0 and abs(zz) < 0.25:
             cur = 0.0
         pos.iloc[i] = cur
     # spread change measured with *yesterday's* beta to avoid look-ahead
     dspr = lx.diff() - beta.shift(1) * ly.diff()
-    pnl_frac = pos.shift(1) * dspr
-    trades = pos.diff().abs().fillna(0)
-    pnl_pts = pnl_frac * df.tx - trades * cost_pts
-    return pnl_pts.fillna(0)
+    return pos, dspr
+
+
+def pairs_pnl(df, pos, dspr, cost_pts=5.5):
+    """NTD-agnostic P&L in TX points. Position decided at night close t is executed at the TX
+    day open of the same date (08:45, the first tradable price after the signal), not at the
+    close used to compute the signal: entering at the open instead of the close costs
+    d_pos * (open - close). US leg assumed traded at the signal time (CME trades around it)."""
+    trades = pos.diff().fillna(pos)
+    pnl = pos.shift(1) * dspr * df.tx - trades * (df.tx_open - df.tx) - trades.abs() * cost_pts
+    return pnl.fillna(0)
+
+
+def pairs_backtest(df, us_col, win, k, cost_pts=5.5):
+    pos, dspr = pairs_positions(df, us_col, win, k)
+    return pairs_pnl(df, pos, dspr, cost_pts)
+
+
+def block_bootstrap_p(x: np.ndarray, block=20, n=5000, seed=0) -> float:
+    """One-sided p-value of mean > 0 with a circular block bootstrap of the de-meaned series."""
+    rng = np.random.default_rng(seed)
+    x = x[~np.isnan(x)]
+    if len(x) < 2 * block or x.std() == 0:
+        return np.nan
+    y = x - x.mean()
+    k = int(np.ceil(len(x) / block))
+    starts = rng.integers(0, len(x), size=(n, k))
+    idx = (starts[:, :, None] + np.arange(block)[None, None, :]) % len(x)
+    means = y[idx].reshape(n, -1)[:, : len(x)].mean(axis=1)
+    return float((means >= x.mean()).mean())
 
 
 def pairs_walkforward(df, train=500, step=60):
     rows = []
     for us_col in ["NQ=F", "ES=F", "^SOX"]:
-        cands = {(w, k): pairs_backtest(df, us_col, w, k) for w in (20, 60, 120, 250) for k in (1.5, 2.0, 2.5)}
-        P = pd.DataFrame(cands)
-        out = []
+        grid = [(w, k) for w in (20, 60, 120, 250) for k in (1.5, 2.0, 2.5)]
+        pd_ = {g: pairs_positions(df, us_col, *g) for g in grid}
+        P = pd.DataFrame({g: pairs_pnl(df, *pd_[g]) for g in grid})
+        # stitch positions (and the hedge of the candidate that holds them), not P&L
+        pos = pd.Series(0.0, index=df.index)
+        owner = pd.Series(None, index=df.index, dtype=object)
         i = train
         while i < len(P):
             tr = P.iloc[i - train : i]
             sh = tr.mean() / tr.std().replace(0, np.nan)
             b = sh.idxmax()
-            te = P.iloc[i : i + step]
-            out.append(te[b] if sh[b] > 0 else te[b] * 0)
+            sl = slice(P.index[i], P.index[min(i + step, len(P)) - 1])
+            if sh[b] > 0:
+                pos.loc[sl] = pd_[b][0].loc[sl]
+                owner.loc[sl] = [b] * len(owner.loc[sl])
             i += step
-        oos = pd.concat(out) * 50  # NTD per 1 MTX-equivalent
+        # the hedge in force on day t is that of the candidate which set the position on t-1
+        own_prev = owner.shift(1)
+        dspr = pd.Series(0.0, index=df.index)
+        for g in grid:
+            m = own_prev.apply(lambda o: o == g)
+            dspr[m] = pd_[g][1][m]
+        oos = pairs_pnl(df, pos, dspr).iloc[train:] * 50  # NTD per 1 MTX-equivalent
+        oos.to_csv(OUT / f"pairs_oos_daily_{us_col.strip('^=F')}.csv")
         if us_col == "^SOX":
             oos.to_csv(OUT / "pairs_sox_oos_daily.csv")
+        boot = block_bootstrap_p(oos.to_numpy())
         yrs = len(oos) / 250
         rows.append(dict(us=us_col, oos_net_ntd_per_mtx=oos.sum(), ann=oos.sum() / yrs,
                          sharpe=oos.mean() / oos.std() * np.sqrt(250) if oos.std() > 0 else 0,
                          max_dd=(oos.cumsum() - oos.cumsum().cummax()).min(),
+                         t_stat=oos.mean() / oos.std() * np.sqrt(len(oos)) if oos.std() > 0 else 0, boot_p=boot,
                          insample_best_net=(P.sum().max() * 50), n_cands_pos_insample=int((P.sum() > 0).sum()), n_cands=P.shape[1]))
     return pd.DataFrame(rows)
 

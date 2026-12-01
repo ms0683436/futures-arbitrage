@@ -12,7 +12,7 @@ import polars as pl
 from fa.data import ROOT, load_mis
 
 FIG = ROOT / "reports" / "figures"
-BLUE, ORANGE = "#257de0", "#f47230"
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
 plt.rcParams.update({
     "font.size": 10, "axes.edgecolor": INK2, "axes.labelcolor": INK, "xtick.color": INK2, "ytick.color": INK2,
@@ -30,7 +30,7 @@ def fig_theory_vs_exec():
     labels = ["Oracle: same-second\nclose, no spread", "Oracle: same-second\nclose, MIS spread",
               "Engine: 1 s latency\noptimistic spread", "Engine: 1 s latency\nMIS spread"]
     # oracle numbers from the zero-latency bound (th=8, base cost), see report section 3.1
-    vals = [8.24, 2.24, per_unit("MTX-TX|TakerTaker|lat1|base|opt|th8|zero"), per_unit("MTX-TX|TakerTaker|lat1|base|cal|th8|zero")]
+    vals = [8.24, 2.24, per_unit("MTX-TX|TakerTaker|lat1|base|opt|off0|th8|zero"), per_unit("MTX-TX|TakerTaker|lat1|base|cal|off0|th8|zero")]
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     bars = ax.bar(labels, vals, color=BLUE, width=0.55)
     ax.axhline(0, color=INK2, lw=0.8)
@@ -77,34 +77,77 @@ def fig_deviation_vs_executable():
 
 
 def fig_unf_sensitivity():
-    r = pd.read_csv(ROOT / "reports" / "us_index_arb" / "passive_mm.csv")
-    u = r[r["prod"] == "UNF"]
-    fig, ax = plt.subplots(figsize=(6.4, 3.6))
-    for mode, col, lab in [("interp", BLUE, "CME price interpolated in-minute (optimistic)"), ("stale", ORANGE, "CME price 1 min stale (pessimistic)")]:
+    r = pd.read_csv(ROOT / "reports" / "us_index_arb" / "mm_causal.csv")
+    u = r[(r["prod"] == "UNF") & (r.scen == "base")]
+    fig, ax = plt.subplots(figsize=(6.8, 3.7))
+    styles = [("interp", ORANGE, "--", "CME minute close interpolated (look-ahead, invalid)"),
+              ("open", BLUE, "-", "CME minute open (causal)"),
+              ("stale", AQUA, "-", "CME previous-minute close (causal)")]
+    for mode, col, ls, lab in styles:
         d = u[u.fair == mode]
-        ax.plot(d.theta, d.pnl_per_fill, color=col, lw=2, marker="o", ms=6, label=lab)
-        ax.text(d.theta.iloc[-1] + 0.3, d.pnl_per_fill.iloc[-1], f"{d.pnl_per_fill.iloc[-1]:+.1f}", color=INK, va="center", fontsize=9)
+        ax.plot(d.theta, d.pnl_per_fill_pts, color=col, lw=2, ls=ls, marker="o", ms=6, label=lab)
+        dy = {"interp": 0, "open": -0.7, "stale": 0.7}[mode]
+        ax.text(d.theta.iloc[-1] + 0.3, d.pnl_per_fill_pts.iloc[-1] + dy, f"{d.pnl_per_fill_pts.iloc[-1]:+.1f}", color=INK,
+                va="center", fontsize=9)
     ax.axhline(0, color=INK2, lw=0.8)
     ax.set_xlabel("Quote offset from fair (UNF points)")
-    ax.set_ylabel("Net P&L per fill after costs (pts)")
-    ax.set_title("UNF market-making hedged on CME: sign depends on data timing", fontsize=10, loc="left", color=INK)
-    ax.legend(frameon=False, fontsize=8.5, loc="upper left")
-    ax.set_xlim(1, 14)
+    ax.set_ylabel("Net P&L per fill, after costs (pts)")
+    ax.set_title("UNF market-making, integer MNQ hedge, NT$1M capital: positive only with look-ahead",
+                 fontsize=9.5, loc="left", color=INK)
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    ax.set_xlim(2, 13.8)
+    ax.set_ylim(-11, 14)
     fig.tight_layout()
     fig.savefig(FIG / "3_unf_mm_sensitivity.png")
 
 
 def fig_sox_pairs():
-    s = pd.read_csv(ROOT / "reports" / "cross_market" / "pairs_sox_oos_daily.csv", index_col=0, parse_dates=True).iloc[:, 0]
-    fig, ax = plt.subplots(figsize=(7.2, 3.2))
-    cum = s.cumsum() / 1000
-    ax.plot(cum.index, cum.values, color=BLUE, lw=2)
+    w = pd.read_csv(ROOT / "reports" / "cross_market" / "pairs_daily_walkforward.csv").set_index("us")
+    fig, ax = plt.subplots(figsize=(7.4, 3.4))
+    for sym, col, lab in [("NQ=F", BLUE, "NQ"), ("ES=F", ORANGE, "ES"), ("^SOX", AQUA, "SOX")]:
+        f = ROOT / "reports" / "cross_market" / f"pairs_oos_daily_{sym.strip('^=F')}.csv"
+        s = pd.read_csv(f, index_col=0, parse_dates=True).iloc[:, 0]
+        cum = s.cumsum() / 1000
+        r = w.loc[sym]
+        ax.plot(cum.index, cum.values, color=col, lw=2, label=f"TX vs {lab}: t = {r.t_stat:.2f}, bootstrap p = {r.boot_p:.2f}")
+        ax.text(cum.index[-1], cum.values[-1], f" {lab}", color=INK, va="center", fontsize=9)
     ax.axhline(0, color=INK2, lw=0.8)
     ax.set_ylabel("Cumulative OOS P&L (NTD k, 1 MTX-equiv.)")
-    ax.set_title("TX vs SOX daily pairs, walk-forward OOS 2021-2026: t = 0.68, bootstrap p = 0.22",
-                 fontsize=10, loc="left", color=INK)
+    ax.set_title("TX vs US index daily pairs, walk-forward OOS 2021-2026: none significant", fontsize=10, loc="left", color=INK)
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
     fig.tight_layout()
     fig.savefig(FIG / "4_sox_pairs_oos.png")
+
+
+def fig_offset():
+    """Per-unit gross and net P&L, same rule (taker, 1 s latency, base cost, MIS spreads, th 8, flip exit),
+    with and without the TAIFEX position offset."""
+    s = pd.read_csv(ROOT / "reports" / "inter" / "summary.csv").set_index("id")
+    pairs = [("MTX-TX", 200), ("TMF-TX", 200), ("TMF-MTX", 50)]
+    fig, ax = plt.subplots(figsize=(7.4, 3.6))
+    x = np.arange(len(pairs))
+    w = 0.36
+    for k, (off, col, lab) in enumerate([("off0", ORANGE, "Close or settle (exit costs paid)"), ("off1", BLUE, "Position offset (entry costs only)")]):
+        vals = []
+        for pr, mult in pairs:
+            r = s.loc[f"{pr}|TakerTaker|lat1|base|cal|{off}|th8|flip"]
+            # positions opened: without offset every position needs an opening and a closing
+            # trade (units_traded counts both); with offset each trade opens a locked unit
+            opened = r.units_traded / 2 if off == "off0" else r.units_traded
+            vals.append(r.net / max(opened, 1) / mult)
+        bars = ax.bar(x + (k - 0.5) * w, vals, width=w - 0.04, color=col, label=lab)
+        for b, v in zip(bars, vals):
+            ax.text(b.get_x() + b.get_width() / 2, v - 0.3, f"{v:.1f}", ha="center", va="top", fontsize=8.5, color=INK)
+    ax.axhline(0, color=INK2, lw=0.8)
+    ax.set_xticks(x, [p for p, _ in pairs])
+    ax.set_ylabel("Net P&L per position opened (pts)")
+    ax.set_ylim(min(ax.get_ylim()[0], -1) * 1.15, 1)
+    ax.set_title("Offsetting halves the loss per position, but every pair still loses (taker, 1 s, threshold 8)", fontsize=10, loc="left", color=INK)
+    ax.legend(frameon=False, fontsize=8.5, loc="lower center", bbox_to_anchor=(0.5, -0.02), ncol=2)
+    ax.set_ylim(-17.5, 1)
+    ax.grid(axis="x", visible=False)
+    fig.tight_layout()
+    fig.savefig(FIG / "5_offset_vs_settle.png")
 
 
 def main():
@@ -113,6 +156,7 @@ def main():
     fig_deviation_vs_executable()
     fig_unf_sensitivity()
     fig_sox_pairs()
+    fig_offset()
     print("figures ->", FIG)
 
 

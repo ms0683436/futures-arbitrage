@@ -58,6 +58,20 @@ pub struct Config {
     pub sessions: Sessions,
     /// Override margin per unit (e.g. exchange calendar-spread margin). None => sum of outright margins.
     pub margin_per_unit: Option<f64>,
+    /// TAIFEX 部位互抵: same-account, same-month opposite TX/MTX/TMF positions in the exact
+    /// contract ratio can be offset through the broker (exchange accepts filings 07:00-14:30,
+    /// effective immediately). Both legs are closed at the same day's settlement price and no
+    /// commission is charged, so a completed unit's P&L is locked at entry and no exit trade
+    /// (commission + tax) is paid. Only applies to inter-product pairs with the same expiry.
+    #[serde(default)]
+    pub offset: bool,
+    /// Seconds between the last fill and the offset filing (manual/broker software step).
+    #[serde(default = "default_offset_lag")]
+    pub offset_lag: i64,
+}
+
+fn default_offset_lag() -> i64 {
+    60
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -71,6 +85,7 @@ pub struct DayResult {
     pub end_units: i32,
     pub min_intraday_eq: f64,
     pub signals: u32,
+    pub offset_units: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +118,7 @@ pub struct State {
     quotes: [Option<Quote>; 2], // [buy, sell]
     hedge_owed: i64,           // B lots still to be hedged from maker fills (signed side for B)
     pub cum_costs: f64,
+    last_fill_ts: i64,
 }
 
 impl State {
@@ -120,9 +136,10 @@ impl State {
             quotes: [None, None],
             hedge_owed: 0,
             cum_costs: 0.0,
+            last_fill_ts: i64::MIN / 2,
         }
     }
-    fn equity(&self) -> f64 {
+    pub fn equity(&self) -> f64 {
         let mut e = self.cash;
         for i in 0..2 {
             if self.pos[i] != 0 && self.last[i].is_finite() {
@@ -160,6 +177,49 @@ impl<'a> Engine<'a> {
         res.costs += c;
         st.pos[leg] += side as i64 * lots as i64;
         res.fills += 1;
+    }
+
+    /// Removes matched opposite units from the book. Because na*multA == nb*multB the matched
+    /// lots have zero net exposure, so closing both at the common settlement price leaves cash
+    /// unchanged: the P&L was already locked in by the entry fills. Returns units offset.
+    pub fn offset(&self, st: &mut State) -> u32 {
+        let (na, nb) = (self.cfg.na as i64, self.cfg.nb as i64);
+        if st.pos[0].signum() * st.pos[1].signum() >= 0 {
+            return 0;
+        }
+        let k = (st.pos[0].abs() / na).min(st.pos[1].abs() / nb);
+        if k == 0 {
+            return 0;
+        }
+        debug_assert!((na as f64 * st.legs[0].0.multiplier() - nb as f64 * st.legs[1].0.multiplier()).abs() < 1e-9);
+        let sa = st.pos[0].signum();
+        st.pos[0] -= sa * k * na;
+        st.pos[1] += sa * k * nb;
+        st.units -= sa as i32 * k as i32;
+        k as u32
+    }
+
+    /// Closes everything now as a taker at last price +/- (half-spread + 1 tick), with costs.
+    /// Used when a walk-forward window ends with no tradable parameter (forced flat).
+    pub fn liquidate(&self, st: &mut State, res: &mut DayResult) {
+        if self.cfg.offset {
+            res.offset_units += self.offset(st);
+        }
+        let hs = [self.cfg.half_spread_a, self.cfg.half_spread_b];
+        for leg in 0..2 {
+            if st.pos[leg] != 0 && st.last[leg].is_finite() {
+                let side = -(st.pos[leg].signum() as i32);
+                let px = st.last[leg] + side as f64 * (hs[leg] + st.legs[leg].0.tick());
+                let lots = st.pos[leg].unsigned_abs() as u32;
+                let e0 = st.equity();
+                self.fill(st, leg, side, lots, px, res);
+                res.pnl += st.equity() - e0;
+            }
+        }
+        st.takers.clear();
+        st.quotes = [None, None];
+        st.hedge_owed = 0;
+        st.units = 0;
     }
 
     fn pending(&self, st: &State) -> bool {
@@ -207,6 +267,7 @@ impl<'a> Engine<'a> {
                     let q = o.remaining.min(cap);
                     let px = tr[0].px + o.side as f64 * (hs[o.leg] + cfg.slip_ticks * ticks[o.leg]);
                     self.fill(st, o.leg, o.side, q, px, &mut res);
+                    st.last_fill_ts = s;
                     st.takers[k].remaining -= q;
                     if st.takers[k].remaining == 0 {
                         st.takers.remove(k);
@@ -235,6 +296,7 @@ impl<'a> Engine<'a> {
                         let fq = through.min(q.remaining);
                         if fq > 0 {
                             self.fill(st, 0, q.side, fq, q.px, &mut res);
+                            st.last_fill_ts = s;
                             q.remaining -= fq;
                             if q.remaining == 0 {
                                 // unit complete -> hedge B
@@ -308,6 +370,14 @@ impl<'a> Engine<'a> {
                     }
                 }
                 flattened = true;
+            }
+
+            // 6a. position offset (部位互抵) inside the exchange's filing window
+            if cfg.offset && st.takers.is_empty() && st.hedge_owed == 0 && s - st.last_fill_ts >= cfg.offset_lag {
+                let sod = (s - day.midnight).rem_euclid(86_400);
+                if (7 * 3600..=14 * 3600 + 30 * 60).contains(&sod) {
+                    res.offset_units += self.offset(st);
+                }
             }
 
             // 6. decisions
@@ -431,6 +501,14 @@ impl<'a> Engine<'a> {
 }
 
 impl State {
+    /// Drops resting quotes (used when the walk-forward switches parameter sets: quotes
+    /// belong to the old parameters; positions and pending hedges carry over).
+    pub fn clear_quotes(&mut self) {
+        self.quotes = [None, None];
+    }
+    pub fn is_flat(&self) -> bool {
+        self.pos == [0, 0] && self.takers.is_empty()
+    }
     fn equity_or_cash(&self) -> f64 {
         self.equity()
     }
@@ -483,6 +561,8 @@ mod tests {
             participation: 1.0,
             sessions: Sessions::Both,
             margin_per_unit: None,
+            offset: false,
+            offset_lag: 60,
         }
     }
 
@@ -550,6 +630,29 @@ mod tests {
         eng.run_day(&d, &mut st);
         assert_eq!(st.pos, [-4, 1]);
         assert_eq!(st.units, -1);
+    }
+
+    /// Offset mode: the unit is locked at entry and offset during the 07:00-14:30 window, so the
+    /// only costs are entry costs (no settlement tax / commission), and P&L equals the entry edge.
+    #[test]
+    fn offset_locks_entry_edge() {
+        let mut c = cfg(Mode::TakerTaker);
+        c.offset = true;
+        c.theta_out = -c.theta_in;
+        // the unit fills at t=1; the deviation is gone by t=2; the offset is filed at t>=61
+        let d = day(
+            &[(0, 41_010.0, 5), (1, 41_008.0, 5), (2, 41_000.0, 5), (100, 41_050.0, 1)],
+            &[(0, 41_000.0, 5), (1, 41_001.0, 5), (2, 41_000.0, 5), (100, 41_050.0, 1)],
+            false,
+        );
+        let eng = Engine::new(&c);
+        let mut st = State::new(&c);
+        let r = eng.run_day(&d, &mut st);
+        let cm = CostModel::scenario(CostScenario::Base);
+        let costs = 4.0 * cm.side(Product::MTX, 41_008.0) + cm.side(Product::TX, 41_001.0);
+        assert!((r.pnl - (1400.0 - costs)).abs() < 1e-6, "pnl {} expected {}", r.pnl, 1400.0 - costs);
+        assert_eq!(r.offset_units, 1);
+        assert_eq!(st.pos, [0, 0]);
     }
 
     /// With zero deviation and costs, nothing trades and P&L is zero.

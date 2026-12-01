@@ -7,9 +7,17 @@ Taiwan (TAIFEX), and the architecture extends to US markets.
 > **Research, backtesting and simulation only. There is no order-routing code in this repository.**
 
 **Result so far:** no. See [`reports/REPORT.md`](reports/REPORT.md) (Traditional Chinese) for
-the full study: TX/MTX/TMF pure arbitrage, near/far calendar spreads, Taiwan–US statistical
-arbitrage, and TAIFEX US-index futures vs CME. The one open question, UNF market-making hedged
-on CME, needs a paid real-time CME feed to resolve.
+the full study, revised in round 2:
+- TX/MTX/TMF pure arbitrage, now also with TAIFEX position offsetting (部位互抵), which
+  removes exit costs.
+- Near/far calendar spreads.
+- Taiwan–US statistical arbitrage.
+- TAIFEX US-index futures vs CME, including UNF market-making with a causal fair price,
+  integer MNQ hedges, FX and capital limits.
+- CME full-size vs micro contracts (ES/MES, NQ/MNQ, YM/MYM).
+
+Every strategy still fails once execution is realistic. The UNF market-making result
+from round 1 was a look-ahead artifact.
 
 ## Layout
 
@@ -19,15 +27,21 @@ crates/
   fa-collector/   `mis`: live 5-level books from TAIFEX MIS (no credentials)
                   `taifex-ticks`: daily download of TAIFEX tick archives (30-day window)
   fa-backtest/    tick-replay two-leg spread engine: taker/maker, latency, partial fills,
-                  legging, expiry settlement; `grid` runs parameter sweeps in parallel
+                  legging, expiry settlement, TAIFEX position offset (部位互抵);
+                  `grid` runs parameter sweeps in parallel, `wf` runs walk-forward as one
+                  continuous path (positions carried across windows, switches charged)
 python/fa/
   data.py           FinMind daily per-contract data, Yahoo CME/FX, tick & MIS loaders
   specs.py          parameter grids for the Rust engine
   walkforward.py    walk-forward / OOS selection over Rust grid output
   mis_analysis.py   executable (bid/ask) arbitrage scan, half-spread calibration
+  offset_arb.py     5-level-depth executable TX/MTX/TMF arbitrage with offsetting, latency,
+                    partial fills and legging unwinds on live MIS books
   calendar_daily.py 2019-2026 calendar-spread study
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs
-  us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM convergence & market-making study
+  us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM taker convergence study (prints and live quotes)
+  unf_mm.py         SPF/UNF/UDF market-making: causal fair price, integer micro hedge, FX, capital
+  cme_pairs.py      ES/MES, NQ/MNQ, YM/MYM same-index pairs; TAIFEX-CME integer lot ratios
   figures.py        report charts
 scripts/run_all.sh  end-to-end reproduction
 reports/            results (CSV), figures, REPORT.md
@@ -47,6 +61,13 @@ Suggested cron entry for the TAIFEX tick archive, weekdays at 18:00 Taipei time:
 ```
 0 10 * * 1-5 cd /path/to/futures-arbitrage && ./target/release/fa-collector taifex-ticks
 ```
+
+The MIS collector writes `data/live/<date>/mis_<session>.csv` (book changes) and
+`polls_<session>.csv` (one row per poll: send/receive time, success). The analyses use the
+poll log to drop stale snapshots. `.github/workflows/collect.yml` can run both collectors
+on GitHub-hosted runners. It is **off by default**: read the notes at the top of the file
+(artifact visibility, TAIFEX data terms) before setting the repository variable
+`COLLECT_MARKET_DATA=true`.
 
 ## Design choices
 

@@ -61,17 +61,23 @@ def stats(pnl: pd.Series, capital: float) -> dict:
 
 
 def evaluate(name: str, family_fields: int, train=10, test=5):
+    """OOS path from `fa-backtest wf` (one continuous simulation per family: state, open
+    positions and pending hedges carry across window boundaries; forced-flat windows pay to
+    liquidate). The earlier version stitched per-config daily P&L, which could credit a test
+    window with P&L from a position the previously chosen parameter had opened and never
+    charged the cost of switching."""
     d = ROOT / "reports" / name
-    daily = split_id(pd.read_csv(d / "daily.csv"), family_fields)
     summ = split_id(pd.read_csv(d / "summary.csv"), family_fields)
     cap = summ.groupby("family")["margin_per_unit"].first() * summ.groupby("family")["max_units"].first()
-    oos = walk_forward(daily, train, test)
+    oos = pd.read_csv(d / "wf_daily.csv")
     rows = []
     for fam, g in oos.groupby("family"):
         s = stats(g.set_index("date")["pnl"], cap[fam])
         s["family"] = fam
         s["params_used"] = ",".join(sorted(set(g["param"])))
-        # in-sample best (biased upper bound) for the same family, over the same OOS days
+        s["units_traded"] = g["units_traded"].sum()
+        s["offset_units"] = g["offset_units"].sum()
+        s["open_lots_at_end"] = int(abs(g["pos_a"].iloc[-1]) + abs(g["pos_b"].iloc[-1]))
         ins = summ[summ.family == fam].sort_values("net", ascending=False).iloc[0]
         s["insample_best_net_all_days"] = ins["net"]
         s["insample_best_param"] = ins["param"]
@@ -79,7 +85,6 @@ def evaluate(name: str, family_fields: int, train=10, test=5):
         rows.append(s)
     res = pd.DataFrame(rows).set_index("family").sort_values("net", ascending=False)
     res.to_csv(d / "walkforward.csv")
-    oos.to_csv(d / "walkforward_daily.csv", index=False)
     return res
 
 

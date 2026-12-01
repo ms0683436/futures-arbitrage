@@ -7,6 +7,8 @@ PY=.venv/bin/python
 cargo build --release -q
 ./target/release/fa-collector taifex-ticks                      # 30-day tick archives (idempotent)
 (cd python && ../$PY -m fa.data)                                   # FinMind daily + Yahoo CME/FX
+(cd python && ../$PY -c "from fa.data import yahoo
+for s in ['MES=F','MNQ=F','MYM=F']: yahoo(s, '1m', refresh=True)")   # CME micros (1m, last 30 days)
 ./target/release/fa-backtest bars --secs 1 --products TX,MTX,TMF --out data/processed/bars_1s.csv \
     --spreads-out data/processed/spread_trades.csv
 ./target/release/fa-backtest bars --secs 60 --out data/processed/bars_60s.csv
@@ -14,6 +16,10 @@ cargo build --release -q
 (cd python && ../$PY -m fa.specs inter && ../$PY -m fa.specs calendar)
 ./target/release/fa-backtest grid --spec data/processed/spec_inter.json --out reports/inter
 ./target/release/fa-backtest grid --spec data/processed/spec_calendar.json --out reports/calendar
-(cd python && ../$PY -m fa.walkforward inter 5 && ../$PY -m fa.walkforward calendar 5)
-(cd python && ../$PY -m fa.mis_analysis && ../$PY -m fa.calendar_daily \
-    && ../$PY -m fa.cross_market && ../$PY -m fa.us_index_arb && ../$PY -m fa.figures)
+# walk-forward: one continuous OOS path per family (positions carried across windows)
+./target/release/fa-backtest wf --spec data/processed/spec_inter.json --out reports/inter --family-fields 6
+./target/release/fa-backtest wf --spec data/processed/spec_calendar.json --out reports/calendar --family-fields 5
+(cd python && ../$PY -m fa.walkforward inter 6 && ../$PY -m fa.walkforward calendar 5)
+(cd python && ../$PY -m fa.mis_analysis && ../$PY -m fa.offset_arb && ../$PY -m fa.calendar_daily \
+    && ../$PY -m fa.cross_market && ../$PY -m fa.us_index_arb && ../$PY -m fa.unf_mm && ../$PY -m fa.cme_pairs \
+    && ../$PY -m fa.figures && ../$PY -m fa.appendix)

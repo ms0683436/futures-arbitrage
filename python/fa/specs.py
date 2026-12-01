@@ -30,19 +30,24 @@ def base(**kw):
 
 
 def inter():
+    """id = pair|mode|latency|cost|half-spread|offset|theta|exit  (family = first 6 fields).
+
+    off1 = TAIFEX 部位互抵: completed units are offset (no exit trade, no settlement tax); the
+    only sensible exit rule is "flip" (opposite signals open opposite units, which net)."""
     pairs = [(("MTX", 0), ("TX", 0), 4, 1), (("TMF", 0), ("TX", 0), 20, 1), (("TMF", 0), ("MTX", 0), 5, 1)]
     out = []
-    for (a, b, na, nb), mode, lat, cost, hs in itertools.product(
-        pairs, ["TakerTaker", "MakerTaker"], [1, 2], ["low", "base", "high"], ["cal", "opt"]
+    for (a, b, na, nb), mode, lat, cost, hs, off in itertools.product(
+        pairs, ["TakerTaker", "MakerTaker"], [1, 2], ["low", "base", "high"], ["cal", "opt"], [0, 1]
     ):
-        thetas = [3, 4, 5, 6, 8, 10] if mode == "TakerTaker" else [1, 2, 3, 4, 5, 6]
+        thetas = [2, 3, 4, 5, 6, 8, 10] if mode == "TakerTaker" else [1, 2, 3, 4, 5, 6]
         for th in thetas:
-            for exit_ in ("flip", "zero"):
+            for exit_ in (("flip",) if off else ("flip", "zero")):
                 th_out = -th if exit_ == "flip" else 0.0
-                cid = f"{a[0]}-{b[0]}|{mode}|lat{lat}|{cost}|{hs}|th{th}|{exit_}"
+                cid = f"{a[0]}-{b[0]}|{mode}|lat{lat}|{cost}|{hs}|off{off}|th{th}|{exit_}"
                 out.append(base(
                     id=cid, mode=mode, a=list(a), b=list(b), na=na, nb=nb, theta_in=float(th), theta_out=float(th_out),
                     latency=lat, cost=cost.capitalize(), half_spread_a=HS[hs][a], half_spread_b=HS[hs][b],
+                    offset=bool(off), max_units=1 if not off else 3,
                 ))
     return out
 
