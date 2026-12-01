@@ -105,8 +105,11 @@ def mis_quotes_vs_cme(prod: str, fx: float):
     hi = np.maximum(q.cme, q.cme_prev) + q.fair
     lo = np.minimum(q.cme, q.cme_prev) + q.fair
     q["edge"] = np.maximum(q.CBidPrice1 - hi, lo - q.CAskPrice1) - cost
-    return dict(prod=prod, minutes=len(q), spread_med=(q.CAskPrice1 - q.CBidPrice1).median(),
+    spr = q.CAskPrice1 - q.CBidPrice1
+    wide = spr > 2 * spr.median()  # market makers widen/pull quotes (e.g. around the US cash open)
+    return dict(prod=prod, minutes=len(q), spread_med=spr.median(), frac_wide=wide.mean(),
                 basis_med=q.mid_basis.median(), mid_basis_sd=q.mid_basis.std(),
+                mid_basis_sd_normal=q.mid_basis[~wide].std(),
                 cost_pts=cost, edge_max=q.edge.max(), frac_edge_pos=(q.edge > 0).mean(),
                 n_edge_pos=int((q.edge > 0).sum())), q
 

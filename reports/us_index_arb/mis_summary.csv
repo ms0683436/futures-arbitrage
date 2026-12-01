@@ -1,4 +1,4 @@
-prod,minutes,spread_med,basis_med,mid_basis_sd,cost_pts,edge_max,frac_edge_pos,n_edge_pos
-SPF,0,,,,,,,0
-UNF,0,,,,,,,0
-UDF,0,,,,,,,0
+prod,minutes,spread_med,frac_wide,basis_med,mid_basis_sd,mid_basis_sd_normal,cost_pts,edge_max,frac_edge_pos,n_edge_pos
+SPF,95,4.0,0.2631578947368421,1.0,31.728155041987883,0.6604589344847921,1.42027,-0.9202699999999999,0.0,0
+UNF,96,12.0,0.052083333333333336,7.0,8.74150864611411,2.437221541027577,4.014275,-4.014275,0.0,0
+UDF,96,40.0,0.4375,9.0,61.96500475827451,4.132966440739572,12.53628,-21.536279999999998,0.0,0
