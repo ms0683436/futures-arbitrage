@@ -166,6 +166,8 @@ def pairs_walkforward(df, train=500, step=60):
             out.append(te[b] if sh[b] > 0 else te[b] * 0)
             i += step
         oos = pd.concat(out) * 50  # NTD per 1 MTX-equivalent
+        if us_col == "^SOX":
+            oos.to_csv(OUT / "pairs_sox_oos_daily.csv")
         yrs = len(oos) / 250
         rows.append(dict(us=us_col, oos_net_ntd_per_mtx=oos.sum(), ann=oos.sum() / yrs,
                          sharpe=oos.mean() / oos.std() * np.sqrt(250) if oos.std() > 0 else 0,

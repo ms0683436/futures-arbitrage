@@ -1,12 +1,15 @@
 {
- "MXFA7-M": 11.0,
+ "MXFA7-M": 11.5,
  "MXFL6-M": 1.5,
+ "MXFL6/A7-M": 3.0,
  "SPFL6-M": 2.0,
- "SXFL6-M": 22.5,
+ "SXFL6-M": 20.125,
  "TMFA7-M": 5.5,
  "TMFL6-M": 1.5,
+ "TMFL6/A7-M": 4.0,
  "TXFA7-M": 65.0,
  "TXFL6-M": 2.5,
+ "TXFL6/A7-M": 3.0,
  "UDFL6-M": 14.0,
  "UNFL6-M": 6.0
 }

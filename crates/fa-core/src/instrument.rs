@@ -75,7 +75,7 @@ impl Product {
             Product::SPF => 200.0,
             Product::UNF => 50.0,
             Product::UDF => 20.0,
-            Product::SXF => 100.0,
+            Product::SXF => 80.0,
         }
     }
 
