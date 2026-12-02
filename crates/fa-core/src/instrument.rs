@@ -13,10 +13,16 @@ pub enum Product {
     UNF,
     UDF,
     SXF,
+    // CME Globex equity-index futures (USD per point). Same index, expiry and final
+    // settlement within each pair: ES/MES (S&P 500), NQ/MNQ (Nasdaq-100).
+    ES,
+    MES,
+    NQ,
+    MNQ,
 }
 
 impl Product {
-    pub const ALL: [Product; 7] = [
+    pub const ALL: [Product; 11] = [
         Product::TX,
         Product::MTX,
         Product::TMF,
@@ -24,7 +30,16 @@ impl Product {
         Product::UNF,
         Product::UDF,
         Product::SXF,
+        Product::ES,
+        Product::MES,
+        Product::NQ,
+        Product::MNQ,
     ];
+
+    /// TAIFEX products pay the Taiwan futures transaction tax and are quoted in NTD.
+    pub fn is_taifex(self) -> bool {
+        (self as usize) < 7
+    }
 
     pub fn from_code(s: &str) -> Option<Self> {
         Some(match s {
@@ -35,6 +50,10 @@ impl Product {
             "UNF" => Product::UNF,
             "UDF" => Product::UDF,
             "SXF" => Product::SXF,
+            "ES" => Product::ES,
+            "MES" => Product::MES,
+            "NQ" => Product::NQ,
+            "MNQ" => Product::MNQ,
             _ => return None,
         })
     }
@@ -62,6 +81,10 @@ impl Product {
             Product::UNF => "UNF",
             Product::UDF => "UDF",
             Product::SXF => "SXF",
+            Product::ES => "ES",
+            Product::MES => "MES",
+            Product::NQ => "NQ",
+            Product::MNQ => "MNQ",
         }
     }
 
@@ -76,12 +99,16 @@ impl Product {
             Product::UNF => 50.0,
             Product::UDF => 20.0,
             Product::SXF => 80.0,
+            Product::ES => 50.0, // USD
+            Product::MES => 5.0,
+            Product::NQ => 20.0,
+            Product::MNQ => 2.0,
         }
     }
 
     pub fn tick(self) -> f64 {
         match self {
-            Product::SPF => 0.25,
+            Product::SPF | Product::ES | Product::MES | Product::NQ | Product::MNQ => 0.25,
             Product::SXF => 0.5,
             _ => 1.0,
         }
@@ -92,6 +119,9 @@ impl Product {
         match self {
             Product::TX => 20.0,
             Product::MTX => 12.5,
+            // CME exchange + clearing + NFA, USD, non-member (approximate)
+            Product::ES | Product::NQ => 1.40,
+            Product::MES | Product::MNQ => 0.37,
             _ => 8.0,
         }
     }
@@ -106,6 +136,11 @@ impl Product {
             Product::UNF => 98_000.0,
             Product::UDF => 64_000.0,
             Product::SXF => 88_000.0,
+            // CME initial margin, USD, indicative (varies with volatility)
+            Product::ES => 25_000.0,
+            Product::MES => 2_500.0,
+            Product::NQ => 40_000.0,
+            Product::MNQ => 4_000.0,
         }
     }
 

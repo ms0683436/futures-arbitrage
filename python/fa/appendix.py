@@ -6,7 +6,7 @@ import contextlib
 
 import pandas as pd
 
-from fa import mis_analysis, offset_arb, us_index_arb as u
+from fa import mis_analysis, us_index_arb as u
 from fa.data import ROOT
 
 MARK = "## 附錄 A：即時五檔結果（執行時自動更新）"
@@ -44,25 +44,23 @@ def main():
     md += ["", "「報價變寬」指買賣價差超過中位數兩倍的分鐘。美股開盤（台北 22:30）前後，造市商把報價拉寬到"
            "數十至數百點，此時中價沒有意義，會把「全部」標準差灌大；正常報價分鐘的基差其實很穩定。"
            "最可能出現套利的時段，正好是期交所報價最寬、最無法成交的時段。"]
-    with contextlib.redirect_stdout(io.StringIO()):
-        off = offset_arb.main()
-    md += ["", "**A1b. 部位互抵模式：五檔深度、延遲與部分成交下的實際結果（TX/MTX/TMF，NTD）**", "",
-           "觀察到的機會 = 在某次快照中，以五檔 VWAP 計算、扣除進場成本後仍為正；"
-           "實際結果 = 以 IOC 限價單在「延遲後第一個快照」成交，未配對的口數在下一快照以市價平倉。"
-           "每段連續機會只計一次。執行方式：both = 兩腿同時送 IOC；small/big = 先送小（大）契約那一腿的 IOC，"
-           "成交多少再於下一快照以市價對沖另一腿。延遲 0 是理想上界（用看到機會的同一個快照成交）。", ""]
-    if off is not None and not off.empty:
-        md += ["| 配對 | 盤別 | 成本 | 互抵 | 延遲（秒） | 執行 | 機會段數 | 訊號單位 | 成交單位 | 單腿成交 | 觀察到的淨利 | 實際淨利 |",
-               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
-        off = off[(off.latency_s == 0) & (off.policy == "both") | (off.latency_s > 0)]
-        for r in off.sort_values(["pair", "night", "scen", "offset", "latency_s", "policy"]).itertuples():
-            pol = {"both": "both", "small_first": "small", "big_first": "big"}[r.policy] if r.latency_s > 0 else "—"
-            md.append(f"| {r.pair} | {'夜' if r.night else '日'} | {r.scen} | {'是' if r.offset else '否'} | {r.latency_s:g} | {pol} | "
-                      f"{r.episodes} | {r.units_signalled} | {r.units_filled} | {r.legged} | {r.obs_edge:,.0f} | {r.pnl:,.0f} |")
-        md += ["", f"涵蓋時數：夜盤 {off[off.night].hours.max() if off.night.any() else 0:.1f} 小時、"
-               f"日盤 {off[~off.night].hours.max() if (~off.night).any() else 0:.1f} 小時。未列出的組合代表完全沒有機會。"]
-    else:
-        md += ["（目前資料中沒有任何扣除進場成本後為正的機會。）"]
+    md += ["", "**A1b. 部位互抵：事件驅動模擬（Rust `fa-backtest hf`，low 成本，NTD）**", "",
+           "資料來源與時數見表下。每次訊號以五檔 VWAP 計算扣除進場成本後的淨利；委託在「訊號時間 + 延遲」"
+           "碰到當時的委託簿。both = 兩腿同時送 IOC；small/big = 先送小（大）契約那一腿的 IOC，"
+           "成交多少再以市價對沖另一腿，深度不足時剩餘量在之後的報價繼續成交。資金上限 300 萬元，兩腿都計保證金，"
+           "夜盤部位要等隔天 07:00 後才能互抵。**MIS 快照間隔約 0.5 秒，所以 0–200 毫秒的結果相同，不代表真實的毫秒延遲。**", ""]
+    hf = ROOT / "reports" / "hf_mis" / "hf_summary.csv"
+    if hf.exists():
+        h = pd.read_csv(hf)
+        h = h[(h.cost == "Low") & h.offset & h.latency_ms.isin([0, 200, 500, 1000])]
+        md += ["| 配對 | 延遲（毫秒） | 執行 | 訊號 | 資金不足而放棄 | 成交單位 | 單腿成交 | 觀察到的淨利 | 實際淨利 |",
+               "|---|---|---|---|---|---|---|---|---|"]
+        for r in h.sort_values(["pair", "latency_ms", "policy"]).itertuples():
+            pol = {"Both": "both", "SmallFirst": "small", "BigFirst": "big"}[r.policy]
+            md.append(f"| {r.pair} | {r.latency_ms} | {pol} | {r.signals} | {r.blocked_capital} | {r.units_matched} | "
+                      f"{r.legged_attempts} | {r.observed_edge:,.0f} | {r.pnl:,.0f} |")
+        md += ["", f"資料：{h.sources.iloc[0]}，{h.hours.iloc[0]:.1f} 小時。完整結果（含不互抵、base/high 成本、"
+               "單邊保證金）見 `reports/hf_mis*/`。"]
     md += ["", "**A3. 買賣價差（中位數，點）**", "", "| 合約 | 夜盤 | 快照數 | 價差中位數 | 第 90 百分位 | 買量中位數 | 賣量中位數 |",
            "|---|---|---|---|---|---|---|"]
     for r in mis.itertuples():

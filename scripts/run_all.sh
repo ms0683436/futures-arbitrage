@@ -20,6 +20,13 @@ for s in ['MES=F','MNQ=F','MYM=F']: yahoo(s, '1m', refresh=True)")   # CME micro
 ./target/release/fa-backtest wf --spec data/processed/spec_inter.json --out reports/inter --family-fields 6
 ./target/release/fa-backtest wf --spec data/processed/spec_calendar.json --out reports/calendar --family-fields 5
 (cd python && ../$PY -m fa.walkforward inter 6 && ../$PY -m fa.walkforward calendar 5)
-(cd python && ../$PY -m fa.mis_analysis && ../$PY -m fa.offset_arb && ../$PY -m fa.calendar_daily \
+# offset arbitrage on recorded books (event-driven, Rust); add data/md/shioaji when recorded
+./target/release/fa-collector mis-to-md
+./target/release/fa-backtest hf --events data/md/mis --out reports/hf_mis
+./target/release/fa-backtest hf --events data/md/mis --out reports/hf_mis_one_side --margin-one-side
+if [ -d data/md/shioaji ]; then ./target/release/fa-backtest hf --events data/md/shioaji --out reports/hf_shioaji; fi
+if [ -d data/raw/databento ]; then ./target/release/fa-backtest dbn-to-md && \
+   ./target/release/fa-backtest hf --market cme --capital 200000 --events data/md/databento --out reports/hf_cme; fi
+(cd python && ../$PY -m fa.mis_analysis && ../$PY -m fa.calendar_daily \
     && ../$PY -m fa.cross_market && ../$PY -m fa.us_index_arb && ../$PY -m fa.unf_mm && ../$PY -m fa.cme_pairs \
     && ../$PY -m fa.figures && ../$PY -m fa.appendix)

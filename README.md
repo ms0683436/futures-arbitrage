@@ -19,24 +19,36 @@ the full study, revised in round 2:
 Every strategy still fails once execution is realistic. The UNF market-making result
 from round 1 was a look-ahead artifact.
 
+Round 3 built the millisecond-level validation tooling. It covers a Shioaji collector, an
+event-driven offset simulator and a Databento CME pipeline. Two questions stay open until
+real high-resolution data is available: TX/MTX/TMF offset arbitrage at 20-200 ms, and
+ES/MES or NQ/MNQ order-book arbitrage. They need a SinoPac account with a Shioaji API key
+and a Databento API key; REPORT §7.1 lists what is needed and how to apply.
+
 ## Layout
 
 ```
 crates/
-  fa-core/        instruments (official multipliers, fees, margins), cost model, TAIFEX/MIS parsers
+  fa-core/        instruments (TAIFEX + CME ES/MES/NQ/MNQ), cost model, TAIFEX/MIS parsers,
+                  `md`: source-independent event format (exchange time, contract month, 5 levels)
   fa-collector/   `mis`: live 5-level books from TAIFEX MIS (no credentials)
+                  `shioaji`: µs ticks + 5-level books via the official rshioaji HTTP/SSE server
+                  `databento cost|fetch`: CME MBP-1 history, cost-quoted and capped
+                  `mis-to-md`: convert MIS recordings to the common event format
                   `taifex-ticks`: daily download of TAIFEX tick archives (30-day window)
   fa-backtest/    tick-replay two-leg spread engine: taker/maker, latency, partial fills,
                   legging, expiry settlement, TAIFEX position offset (部位互抵);
                   `grid` runs parameter sweeps in parallel, `wf` runs walk-forward as one
-                  continuous path (positions carried across windows, switches charged)
+                  continuous path (positions carried across windows, switches charged);
+                  `hf`: event-driven offset / CME pair arbitrage with 0-1000 ms latency,
+                  inventory, margin cap, same-month check, depth-limited fills;
+                  `dbn-to-md`: Databento DBN -> common event format
 python/fa/
   data.py           FinMind daily per-contract data, Yahoo CME/FX, tick & MIS loaders
   specs.py          parameter grids for the Rust engine
   walkforward.py    walk-forward / OOS selection over Rust grid output
   mis_analysis.py   executable (bid/ask) arbitrage scan, half-spread calibration
-  offset_arb.py     5-level-depth executable TX/MTX/TMF arbitrage with offsetting, latency,
-                    partial fills and legging unwinds on live MIS books
+  rec_fubon.py      Fubon Neo recorder (backup source, untested without an account)
   calendar_daily.py 2019-2026 calendar-spread study
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs
   us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM taker convergence study (prints and live quotes)
@@ -54,6 +66,7 @@ cargo build --release && cargo test
 ./target/release/fa-collector taifex-ticks                 # run daily (cron) to grow history
 nohup ./target/release/fa-collector mis > logs/mis.log 2>&1 &   # live books, day + night sessions
 scripts/run_all.sh
+scripts/collect_live.sh        # long-running: MIS + Shioaji (if .env has SJ_API_KEY/SJ_SEC_KEY) + daily ticks
 ```
 
 Suggested cron entry for the TAIFEX tick archive, weekdays at 18:00 Taipei time:

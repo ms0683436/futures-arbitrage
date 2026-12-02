@@ -7,7 +7,9 @@
 //! so that selection uses only past days (see python/fa/walkforward.py).
 
 mod data;
+mod dbnconv;
 mod engine;
+mod hf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -49,6 +51,33 @@ enum Cmd {
         train: usize,
         #[arg(long, default_value_t = 5)]
         test: usize,
+    },
+    /// Event-driven TX/MTX/TMF offset-arbitrage simulation on normalized events (fa_core::md)
+    Hf {
+        /// directory with normalized event CSVs (searched recursively)
+        #[arg(long)]
+        events: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value = "0,20,50,100,200,500,1000")]
+        latencies_ms: String,
+        #[arg(long, default_value_t = 3_000_000.0)]
+        capital: f64,
+        /// count margin on one leg of a hedged unit instead of both (to be confirmed with the broker)
+        #[arg(long)]
+        margin_one_side: bool,
+        #[arg(long, default_value_t = 5_000)]
+        max_age_ms: i64,
+        /// taifex: TX/MTX/TMF with and without 部位互抵; cme: ES/MES and NQ/MNQ held to expiry
+        #[arg(long, default_value = "taifex")]
+        market: String,
+    },
+    /// Convert Databento MBP-1 DBN files (one symbol per file) to normalized events
+    DbnToMd {
+        #[arg(long, default_value = "data/raw/databento")]
+        input: PathBuf,
+        #[arg(long, default_value = "data/md/databento")]
+        out: PathBuf,
     },
     Bars {
         #[arg(long, default_value_t = 60)]
@@ -104,6 +133,72 @@ fn grid(ticks: &PathBuf, spec: &PathBuf, out: &PathBuf) -> Result<()> {
         )?;
     }
     eprintln!("done in {:.1}s", t0.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn csv_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        if p.is_dir() {
+            csv_files(&p, out)?;
+        } else if p.extension().map_or(false, |x| x == "csv") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+fn hf_grid(events: &PathBuf, out: &PathBuf, lats: &str, capital: f64, one_side: bool, max_age_ms: i64, market: &str) -> Result<()> {
+    use fa_core::CostScenario;
+    use hf::{HfCfg, Policy, Sim};
+    let mut files = Vec::new();
+    csv_files(events, &mut files)?;
+    files.sort();
+    let ev = fa_core::md::read_files(&files)?;
+    let srcs: BTreeSet<&str> = ev.iter().map(|e| e.src.as_str()).collect();
+    eprintln!("hf: {} events from {} files, sources {:?}", ev.len(), files.len(), srcs);
+    let (pairs, offsets): (Vec<(Product, Product, i64, i64)>, Vec<bool>) = match market {
+        "taifex" => (vec![(Product::MTX, Product::TX, 4, 1), (Product::TMF, Product::TX, 20, 1), (Product::TMF, Product::MTX, 5, 1)], vec![true, false]),
+        // CME has no position offsetting: a locked unit is held to the common final settlement
+        "cme" => (vec![(Product::MES, Product::ES, 10, 1), (Product::MNQ, Product::NQ, 10, 1)], vec![false]),
+        m => anyhow::bail!("unknown market {m}"),
+    };
+    let mut cfgs = Vec::new();
+    for &(small, big, ns, nb) in &pairs {
+        for l in lats.split(',') {
+            let l: i64 = l.trim().parse()?;
+            for policy in [Policy::Both, Policy::SmallFirst, Policy::BigFirst] {
+                for cost in [CostScenario::Low, CostScenario::Base, CostScenario::High] {
+                    for &offset in &offsets {
+                        cfgs.push(HfCfg {
+                            small, big, ns, nb, latency: l * 1_000_000, policy, cost, offset,
+                            offset_lag: 60_000_000_000, capital, margin_one_side: one_side,
+                            max_age: max_age_ms * 1_000_000, consume_ttl: 1_000_000_000, qmax: 10,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let results: Vec<_> = cfgs.par_iter().map(|c| (c, Sim::new(c).run(&ev))).collect();
+    std::fs::create_dir_all(out)?;
+    let mut f = std::fs::File::create(out.join("hf_summary.csv"))?;
+    writeln!(f, "pair,latency_ms,policy,cost,offset,capital,margin_one_side,hours,signals,blocked_capital,units_signalled,units_matched,legged_attempts,observed_edge,pnl,costs,offset_units,max_open_units,residual_lots_end,sources")?;
+    let mut g = std::fs::File::create(out.join("hf_attempts.csv"))?;
+    writeln!(g, "pair,latency_ms,policy,cost,offset,t_signal,month,dir,q,observed_net,units_matched,legged,cash,costs,pnl")?;
+    let src = srcs.into_iter().collect::<Vec<_>>().join("+");
+    for (c, (r, log)) in &results {
+        let pair = format!("{}/{}", c.small.code(), c.big.code());
+        let (lat, pol, cost) = (c.latency / 1_000_000, format!("{:?}", c.policy), format!("{:?}", c.cost));
+        writeln!(f, "{pair},{lat},{pol},{cost},{},{capital},{one_side},{:.3},{},{},{},{},{},{:.1},{:.1},{:.1},{},{},{},{src}",
+            c.offset, r.hours, r.signals, r.blocked_capital, r.units_signalled, r.units_matched, r.legged_attempts,
+            r.observed_edge, r.pnl, r.costs, r.offset_units, r.max_open_units, r.residual_lots_end)?;
+        for a in log {
+            writeln!(g, "{pair},{lat},{pol},{cost},{},{},{},{},{},{:.1},{},{},{:.1},{:.1},{:.1}", c.offset, a.t_signal, a.month, a.dir, a.q,
+                a.observed_net, a.units_matched, a.legged, a.cash, a.costs, a.cash - a.costs)?;
+        }
+    }
+    eprintln!("hf: {} configs -> {}", results.len(), out.display());
     Ok(())
 }
 
@@ -223,6 +318,28 @@ fn main() -> Result<()> {
     match &cli.cmd {
         Cmd::Grid { spec, out } => grid(&cli.ticks, spec, out),
         Cmd::Wf { spec, out, family_fields, train, test } => wf(&cli.ticks, spec, out, *family_fields, *train, *test),
+        Cmd::Hf { events, out, latencies_ms, capital, margin_one_side, max_age_ms, market } => {
+            hf_grid(events, out, latencies_ms, *capital, *margin_one_side, *max_age_ms, market)
+        }
+        Cmd::DbnToMd { input, out } => {
+            for e in std::fs::read_dir(input)? {
+                let p = e?.path();
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if !(name.ends_with(".dbn") || name.ends_with(".dbn.zst")) {
+                    continue;
+                }
+                let ev = dbnconv::file_to_md(&p)?;
+                std::fs::create_dir_all(out)?;
+                let dest = out.join(name.trim_end_matches(".zst").trim_end_matches(".dbn").to_string() + ".csv");
+                let mut w = std::io::BufWriter::new(std::fs::File::create(&dest)?);
+                writeln!(w, "{}", fa_core::md::HEADER)?;
+                for x in &ev {
+                    x.write_csv(&mut w)?;
+                }
+                eprintln!("[dbn-to-md] {} -> {} ({} events)", p.display(), dest.display(), ev.len());
+            }
+            Ok(())
+        }
         Cmd::Bars { secs, products, out, spreads_out } => bars(&cli.ticks, *secs, products, out, spreads_out),
     }
 }

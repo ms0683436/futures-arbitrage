@@ -30,31 +30,38 @@ impl CostScenario {
 pub struct CostModel {
     pub tax_rate: f64,
     /// Broker commission per side per lot (NTD), indexed by Product::idx().
-    pub commission: [f64; 7],
+    pub commission: [f64; 11],
     /// Commission charged when a position is cash-settled at expiry (most TW brokers charge it).
-    pub settle_commission: [f64; 7],
+    pub settle_commission: [f64; 11],
     /// Extra adverse slippage per fill, in ticks, on top of the fill model.
     pub slip_ticks: f64,
 }
 
 impl CostModel {
     pub fn scenario(s: CostScenario) -> Self {
-        //                         TX    MTX   TMF   SPF   UNF   UDF   SXF
-        let c: [f64; 7] = match s {
-            CostScenario::Low => [25.0, 15.0, 9.0, 12.0, 12.0, 12.0, 12.0],
-            CostScenario::Base => [45.0, 22.0, 12.0, 20.0, 20.0, 20.0, 20.0],
-            CostScenario::High => [70.0, 35.0, 18.0, 30.0, 30.0, 30.0, 30.0],
+        // TAIFEX in NTD; CME (ES, MES, NQ, MNQ) all-in USD: low = direct-access broker
+        // (IB-like), base = typical Taiwan 複委託 rate, high = standard rate.
+        //                         TX    MTX   TMF   SPF   UNF   UDF   SXF   ES    MES   NQ    MNQ
+        let c: [f64; 11] = match s {
+            CostScenario::Low => [25.0, 15.0, 9.0, 12.0, 12.0, 12.0, 12.0, 2.25, 0.62, 2.25, 0.62],
+            CostScenario::Base => [45.0, 22.0, 12.0, 20.0, 20.0, 20.0, 20.0, 6.0, 2.0, 6.0, 2.0],
+            CostScenario::High => [70.0, 35.0, 18.0, 30.0, 30.0, 30.0, 30.0, 10.0, 3.0, 10.0, 3.0],
         };
         CostModel { tax_rate: TAX_RATE, commission: c, settle_commission: c, slip_ticks: 0.0 }
     }
 
     /// NTD cost of one side for one lot at `px`.
     pub fn side(&self, p: Product, px: f64) -> f64 {
-        self.commission[p.idx()] + self.tax_rate * px * p.multiplier()
+        self.commission[p.idx()] + self.tax(p) * px * p.multiplier()
     }
 
     pub fn settle(&self, p: Product, px: f64) -> f64 {
-        self.settle_commission[p.idx()] + self.tax_rate * px * p.multiplier()
+        self.settle_commission[p.idx()] + self.tax(p) * px * p.multiplier()
+    }
+
+    /// Taiwan futures transaction tax applies to TAIFEX contracts only.
+    fn tax(&self, p: Product) -> f64 {
+        if p.is_taifex() { self.tax_rate } else { 0.0 }
     }
 
     /// Cost of one side expressed in index points of that product.

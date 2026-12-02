@@ -7,6 +7,9 @@
 //!                    "previous 30 trading days" page into `data/raw/taifex_ticks/` (idempotent).
 //!                    Run it daily (cron) to accumulate history beyond the 30-day window.
 
+mod databento;
+mod shioaji;
+
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as CDuration, FixedOffset, NaiveTime, Timelike, Utc};
 use clap::{Parser, Subcommand};
@@ -39,6 +42,45 @@ enum Cmd {
         /// Stop after this many minutes (0 = run forever)
         #[arg(long, default_value_t = 0)]
         minutes: u64,
+    },
+    /// Record Shioaji millisecond ticks + 5-level books via a local `rshioaji` server
+    /// (`shioaji server start --production`). Writes normalized events (fa_core::md).
+    Shioaji {
+        #[arg(long, default_value = "http://127.0.0.1:8080")]
+        base: String,
+        /// Shioaji contract codes; R1 = front month, R2 = next month (resolved on the server)
+        #[arg(long, default_value = "TXFR1,MXFR1,TMFR1")]
+        codes: String,
+        #[arg(long, default_value = "data/md/shioaji")]
+        out: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        minutes: u64,
+    },
+    /// Databento CME historical data: quote the cost (free) or download (capped by --max-usd)
+    Databento {
+        /// "cost" or "fetch"
+        action: String,
+        /// raw CME symbols, e.g. ESZ6,MESZ6,NQZ6,MNQZ6
+        #[arg(long, default_value = "ESZ6,MESZ6,NQZ6,MNQZ6")]
+        symbols: String,
+        #[arg(long, default_value = "mbp-1")]
+        schema: String,
+        /// ISO 8601, UTC, e.g. 2026-11-24T14:30
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long, default_value = "data/raw/databento")]
+        out: PathBuf,
+        #[arg(long, default_value_t = 20.0)]
+        max_usd: f64,
+    },
+    /// Convert recorded MIS snapshot files to normalized events (sub-second timing unknown)
+    MisToMd {
+        #[arg(long, default_value = "data/live")]
+        input: PathBuf,
+        #[arg(long, default_value = "data/md/mis")]
+        out: PathBuf,
     },
     /// Download TAIFEX 30-day tick archives
     TaifexTicks {
@@ -279,10 +321,54 @@ async fn run_ticks(out: PathBuf) -> Result<()> {
     Ok(())
 }
 
+fn mis_to_md(input: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    for day in fs::read_dir(input)? {
+        let day = day?.path();
+        for f in fs::read_dir(&day)? {
+            let f = f?.path();
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            let Some(tag) = name.strip_prefix("mis_").and_then(|n| n.strip_suffix(".csv")) else { continue };
+            let ev = fa_core::mis::file_to_md(&f, 2020)?;
+            let dest = out.join(day.file_name().unwrap()).join(format!("{tag}.csv"));
+            fs::create_dir_all(dest.parent().unwrap())?;
+            let mut w = std::io::BufWriter::new(fs::File::create(&dest)?);
+            writeln!(w, "{}", fa_core::md::HEADER)?;
+            for e in &ev {
+                e.write_csv(&mut w)?;
+            }
+            eprintln!("[mis-to-md] {} -> {} ({} events)", f.display(), dest.display(), ev.len());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Mis { out, interval_ms, minutes } => run_mis(out, interval_ms, minutes).await,
         Cmd::TaifexTicks { out } => run_ticks(out).await,
+        Cmd::Shioaji { base, codes, out, minutes } => {
+            shioaji::run(base, codes.split(',').map(str::to_string).collect(), out, minutes).await
+        }
+        Cmd::MisToMd { input, out } => mis_to_md(&input, &out),
+        Cmd::Databento { action, symbols, schema, start, end, out, max_usd } => match action.as_str() {
+            "cost" => {
+                let mut total = 0.0;
+                for s in symbols.split(',') {
+                    let c = databento::cost(s, &schema, &start, &end).await?;
+                    println!("{s}\t{schema}\t{start}..{end}\tUSD {c:.2}");
+                    total += c;
+                }
+                println!("total\tUSD {total:.2}");
+                Ok(())
+            }
+            "fetch" => {
+                for s in symbols.split(',') {
+                    databento::fetch(s, &schema, &start, &end, &out, max_usd).await?;
+                }
+                Ok(())
+            }
+            a => anyhow::bail!("unknown action {a} (cost|fetch)"),
+        },
     }
 }

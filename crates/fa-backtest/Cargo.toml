@@ -10,3 +10,4 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 rayon = "1"
+dbn = { version = "0.76", default-features = false, features = ["zstd"] }
