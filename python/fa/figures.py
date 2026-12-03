@@ -186,7 +186,7 @@ def fig_sessions():
             ax.plot(d.latency_ms.astype(str), d.pnl / d.hours, color=col, ls=ls, marker="o", ms=5, lw=2,
                     label=f"{sess}, {'TMF leg first' if pol == 'SmallFirst' else 'both legs at once'}")
     ax.axhline(0, color=INK2, lw=0.8)
-    ax.set_xlabel("Latency (ms); MIS snapshots are 0.5 s apart, so 0-200 ms look identical")
+    ax.set_xlabel("Latency (ms); MIS snapshots are 0.5 s apart:\n0-200 ms cannot be told apart")
     ax.set_ylabel("Net P&L per hour (NTD)")
     ax.set_title("TMF/TX offset arbitrage, simulated on recorded books", fontsize=9.5, loc="left", color=INK)
     ax.legend(frameon=False, fontsize=7.5, loc="lower left")
