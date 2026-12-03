@@ -135,6 +135,7 @@
 - **損益**：兩邊都以**申請當日的結算價**計算，所以損益等於進場時鎖定的價差。
 - **費用**：FAQ 第 40 題明言**不需要再付手續費**。期交稅是對「買賣」與「到期結算」課徵，互抵兩者都不是。有一篇券商文章也寫明不收稅，但期交所 FAQ 只提到手續費。**這點請向券商確認；若要課稅，互抵的好處會減少約一半的稅。**
 - **API**：Shioaji 的文件沒有互抵功能（只能查未平倉部位）。實務上要用券商軟體或臨櫃申請，所以本專案模擬時假設最後一筆成交後 60 秒才互抵。夜盤建立的部位要等隔天 07:00 之後才能互抵，期間仍佔用保證金。
+- **有互抵 API 的券商**（2026-12-03 查證）：**群益期貨**的官方 API 文件（SKCOM `SKOrderLib`，[互抵函式頁](https://www.capital.com.tw/apiforum/docs/atlObjFunction/taiwanFutures/orderFuturesOffSet/)）有三個互抵函式：`SendTXOffset`（大小台）、`SendTFOffset`（大小台／電／金）、`SendTFOffsetNew`（大、小、微台，唯一支援微台）。文件沒有寫申報時間限制，也沒有說明每天可呼叫幾次，要向群益確認；元大 SPARK API 的國內期貨文件沒有互抵功能。群益 API 是 Windows COM 元件，需要 Windows 主機。互抵必須在同一帳戶，所以下單和互抵都要在群益；行情仍可用任何來源錄製。元大、統一、康和、國票的下單軟體有「大小台互抵」按鈕，但那是手動操作，不是 API。
 
 | 每單位成本（點，base） | MTX/TX（TX 點） | TMF/TX（TX 點） | TMF/MTX（MTX 點） |
 |---|---|---|---|
@@ -432,6 +433,7 @@
 | **永豐金證券＋期貨帳戶、Shioaji API Key / Secret Key** | 錄製 TX/MTX/TMF 微秒級五檔與逐筆，驗證 20–200 毫秒互抵套利 | 開立永豐證券與期貨帳戶 → 在永豐金證券網站的 API 管理頁面簽署 API 使用條款並產生 API Key/Secret（依 Shioaji 文件「Prerequisites：Open Account、Terms of Service、Token」）。只收行情不需要 CA 憑證 | 收集器已完成並通過文件範例測試，等帳號 |
 | **一台常開的主機（建議在台灣）** | 長期執行 `scripts/collect_live.sh`。Shioaji 的金鑰要放在那台主機的 `.env`，不能透過這個雲端環境的代理注入；雲端環境閒置後背景程式也會被停止 | 任何 Linux/macOS/Windows（`rshioaji` 有 Linux x86_64、macOS arm64、Windows x86_64 版本），安裝 Rust 與 `uv tool install rshioaji` | — |
 | **Databento API Key** | 下載 CME ES/MES/NQ/MNQ 委託簿，驗證大小契約套利 | databento.com 註冊（第三方評測稱新帳號有 USD 125 額度，請以官網為準）→ Portal 產生 API Key。在雲端工作階段中，會跳出安全表單讓你輸入（不會出現在對話中）；或在自己主機設定環境變數 `DATABENTO_API_KEY` | 你這次拒絕提供；管線已就緒 |
+| （若要實際做互抵）**群益期貨帳戶 + 群益 API 權限**、一台 Windows 主機 | 唯一查到有互抵 API 的券商，下單與互抵可以全部程式化 | 開立群益期貨帳戶 → 簽署 API 使用同意書、申請憑證 → 下載 SKCOM 元件。先向營業員確認互抵的截止時間、每天可申請幾次、是否收費或課稅 | 尚未實作；目前只在研究階段，不需要 |
 | （選擇性）富邦帳戶、憑證、API 同意書 | 備援行情來源 | 富邦證券開戶 → 簽署 API 服務同意書與風險聲明 → 申請憑證 | 備援收集器未用實帳測試 |
 | **向券商確認** | 互抵是否課期交稅、申請方式與截止時間、跨商品組合保證金 | 詢問營業員 | 模擬中以參數處理：保證金兩邊／單邊都跑；期交稅假設不課 |
 
