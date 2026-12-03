@@ -65,6 +65,10 @@ pub struct HfResult {
     pub max_open_units: i64,
     pub residual_lots_end: i64,
     pub hours: f64,
+    /// margin tied up by open units, integrated over wall-clock time (NTD x hours),
+    /// including the wait from a night-session fill to the next 07:00 offset window
+    pub margin_ntd_hours: f64,
+    pub peak_margin: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -298,6 +302,32 @@ impl<'a> Sim<'a> {
             .sum()
     }
 
+    /// Earliest time >= `from` inside the exchange's offset filing window (07:00-14:30
+    /// Taipei, Monday to Friday).
+    fn next_offset_time(from: i64) -> i64 {
+        const S: i64 = 1_000_000_000;
+        let (open, close) = (7 * 3600, 14 * 3600 + 30 * 60);
+        let local = from.div_euclid(S) + 8 * 3600;
+        let mut day = local.div_euclid(86_400);
+        let mut sod = local.rem_euclid(86_400);
+        for _ in 0..10 {
+            let weekday = (day + 4).rem_euclid(7); // 1970-01-01 was a Thursday; 0 = Sunday
+            if (1..=5).contains(&weekday) && sod <= close {
+                let t = day * 86_400 + sod.max(open) - 8 * 3600;
+                return (t * S).max(from);
+            }
+            day += 1;
+            sod = 0;
+        }
+        from
+    }
+
+    fn integrate_margin(&mut self, from: i64, to: i64) {
+        if to > from {
+            self.res.margin_ntd_hours += self.open_units() as f64 * self.margin_per_unit() * (to - from) as f64 / 3.6e12;
+        }
+    }
+
     fn try_offset(&mut self, now: i64) {
         if !self.cfg.offset || self.pending() || now - self.last_fill < self.cfg.offset_lag {
             return;
@@ -306,6 +336,10 @@ impl<'a> Sim<'a> {
         if !(7 * 3600..=14 * 3600 + 30 * 60).contains(&sod) {
             return;
         }
+        self.offset_now();
+    }
+
+    fn offset_now(&mut self) {
         let months: Vec<String> = self.pos.keys().filter_map(|s| md::split_sym(s).map(|(_, m)| m.to_string())).collect();
         for m in months {
             let (s, b) = (format!("{}{m}", self.cfg.small.code()), format!("{}{m}", self.cfg.big.code()));
@@ -428,8 +462,25 @@ impl<'a> Sim<'a> {
     pub fn run(mut self, events: &[MdEvent]) -> (HfResult, Vec<AttemptLog>) {
         let (sp, bp) = (self.cfg.small.code(), self.cfg.big.code());
         let mut prev_ts: Option<i64> = None;
+        let mut margin_ts: Option<i64> = None;
         let mut i = 0;
         while i < events.len() {
+            let t_next = events[i].ts_exch;
+            if let Some(p) = margin_ts {
+                // the data may jump over the 07:00-14:30 window (night-only data, or the
+                // gap between sessions): file the offset when it would really have happened
+                let mut from = p;
+                if self.cfg.offset && !self.pending() && self.open_units() > 0 {
+                    let tau = Self::next_offset_time(p.max(self.last_fill + self.cfg.offset_lag));
+                    if tau < t_next {
+                        self.integrate_margin(p, tau);
+                        self.offset_now();
+                        from = tau;
+                    }
+                }
+                self.integrate_margin(from, t_next);
+            }
+            margin_ts = Some(t_next);
             // Events with the same timestamp form one market state (a polled snapshot, or
             // simultaneous exchange updates). Apply all of them before looking for signals:
             // comparing a new TX book with the previous poll's MTX book manufactures
@@ -475,6 +526,16 @@ impl<'a> Sim<'a> {
         while let Some(Due(t, _, a)) = self.queue.pop() {
             self.run_action(t, a);
         }
+        // units still open are offset at the next filing window; their margin stays tied
+        // up until then (a night-session unit waits for 07:00)
+        if let Some(last) = margin_ts {
+            if self.cfg.offset && self.open_units() > 0 && self.working.is_empty() {
+                let tau = Self::next_offset_time(last.max(self.last_fill + self.cfg.offset_lag));
+                self.integrate_margin(last, tau);
+                self.offset_now();
+            }
+        }
+        self.res.peak_margin = self.res.max_open_units as f64 * self.margin_per_unit();
         // end of data: matched units are locked (zero net exposure). Without offset they
         // pay settlement costs; unfilled residual lots are valued at mid minus one side cost.
         let mut resid = 0;
@@ -585,6 +646,34 @@ mod tests {
         assert_eq!(r2.pnl, 0.0);
     }
 
+    /// Offset timing: a Friday-night fill waits for Monday 07:00; a day-session fill at 10:00
+    /// is offset after the lag the same day.
+    #[test]
+    fn offset_window_timing() {
+        let fri_night = md::taipei_to_ns(20261204, "22:00:00").unwrap(); // 2026-12-04 is a Friday
+        assert_eq!(Sim::next_offset_time(fri_night), md::taipei_to_ns(20261207, "07:00:00").unwrap());
+        let day = md::taipei_to_ns(20261203, "10:00:00").unwrap();
+        assert_eq!(Sim::next_offset_time(day), day);
+        let late = md::taipei_to_ns(20261203, "14:31:00").unwrap();
+        assert_eq!(Sim::next_offset_time(late), md::taipei_to_ns(20261204, "07:00:00").unwrap());
+    }
+
+    /// A night unit with no further data is offset at 07:00 and its margin is counted until then.
+    #[test]
+    fn night_unit_margin_until_morning() {
+        let t0 = md::taipei_to_ns(20261202, "22:00:00").unwrap();
+        let ev = vec![
+            book(t0, "TX202612", 41_000.0, 5, 41_001.0, 5),
+            book(t0 + MS, "TMF202612", 41_011.0, 20, 41_012.0, 20),
+            book(t0 + 2 * MS, "TX202612", 41_000.0, 5, 41_001.0, 5),
+        ];
+        let (r, _) = Sim::new(&cfg(0, Policy::Both)).run(&ev);
+        assert_eq!(r.offset_units, 1);
+        let mpu = 701_000.0 + 20.0 * 35_050.0;
+        let hours = (md::taipei_to_ns(20261203, "07:00:00").unwrap() - (t0 + MS)) as f64 / 3.6e12;
+        assert!((r.margin_ntd_hours - mpu * hours).abs() / (mpu * hours) < 1e-3, "{} vs {}", r.margin_ntd_hours, mpu * hours);
+    }
+
     /// Different delivery months never form an offsettable unit.
     #[test]
     fn month_mismatch_is_ignored() {
@@ -610,6 +699,7 @@ mod tests {
         let (r, _) = Sim::new(&c).run(&ev);
         assert_eq!(r.units_matched, 1);
         assert!(r.blocked_capital >= 1);
-        assert_eq!(r.offset_units, 0);
+        // not during the night; it is offset at the next 07:00 window
+        assert_eq!(r.offset_units, 1);
     }
 }

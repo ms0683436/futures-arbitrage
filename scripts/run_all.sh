@@ -13,18 +13,21 @@ for s in ['MES=F','MNQ=F','MYM=F']: yahoo(s, '1m', refresh=True)")   # CME micro
     --spreads-out data/processed/spread_trades.csv
 ./target/release/fa-backtest bars --secs 60 --out data/processed/bars_60s.csv
 ./target/release/fa-backtest bars --secs 1 --products SPF,UNF,UDF --out data/processed/bars_1s_us.csv
-(cd python && ../$PY -m fa.specs inter && ../$PY -m fa.specs calendar)
+./target/release/fa-collector mis-to-md                          # live books -> common event format
+(cd python && ../$PY -m fa.session_compare && ../$PY -m fa.specs inter && ../$PY -m fa.specs calendar)  # per-session calibration first
 ./target/release/fa-backtest grid --spec data/processed/spec_inter.json --out reports/inter
 ./target/release/fa-backtest grid --spec data/processed/spec_calendar.json --out reports/calendar
 # walk-forward: one continuous OOS path per family (positions carried across windows)
-./target/release/fa-backtest wf --spec data/processed/spec_inter.json --out reports/inter --family-fields 6
-./target/release/fa-backtest wf --spec data/processed/spec_calendar.json --out reports/calendar --family-fields 5
-(cd python && ../$PY -m fa.walkforward inter 6 && ../$PY -m fa.walkforward calendar 5)
-# offset arbitrage on recorded books (event-driven, Rust); add data/md/shioaji when recorded
-./target/release/fa-collector mis-to-md
+./target/release/fa-backtest wf --spec data/processed/spec_inter.json --out reports/inter --family-fields 7
+./target/release/fa-backtest wf --spec data/processed/spec_calendar.json --out reports/calendar --family-fields 6
+(cd python && ../$PY -m fa.walkforward inter 7 && ../$PY -m fa.walkforward calendar 6)
+# offset arbitrage on recorded books (event-driven, Rust), day and night sessions separately
 ./target/release/fa-backtest hf --events data/md/mis --out reports/hf_mis
-./target/release/fa-backtest hf --events data/md/mis --out reports/hf_mis_one_side --margin-one-side
-if [ -d data/md/shioaji ]; then ./target/release/fa-backtest hf --events data/md/shioaji --out reports/hf_shioaji; fi
+for s in day night; do ./target/release/fa-backtest hf --events data/md/mis --session $s --out reports/hf_mis_$s; done
+for s in day night; do ./target/release/fa-backtest hf --events data/md/mis --session $s --margin-one-side --out reports/hf_mis_${s}_one_side; done
+if [ -d data/md/shioaji ]; then
+  for s in day night; do ./target/release/fa-backtest hf --events data/md/shioaji --session $s --out reports/hf_shioaji_$s; done
+fi
 if [ -d data/raw/databento ]; then ./target/release/fa-backtest dbn-to-md && \
    ./target/release/fa-backtest hf --market cme --capital 200000 --events data/md/databento --out reports/hf_cme; fi
 (cd python && ../$PY -m fa.mis_analysis && ../$PY -m fa.calendar_daily \

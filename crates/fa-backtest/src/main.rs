@@ -71,6 +71,9 @@ enum Cmd {
         /// taifex: TX/MTX/TMF with and without 部位互抵; cme: ES/MES and NQ/MNQ held to expiry
         #[arg(long, default_value = "taifex")]
         market: String,
+        /// only use event files whose name is <session>.csv (day / night); empty = all
+        #[arg(long, default_value = "")]
+        session: String,
     },
     /// Convert Databento MBP-1 DBN files (one symbol per file) to normalized events
     DbnToMd {
@@ -148,12 +151,17 @@ fn csv_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn hf_grid(events: &PathBuf, out: &PathBuf, lats: &str, capital: f64, one_side: bool, max_age_ms: i64, market: &str) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn hf_grid(events: &PathBuf, out: &PathBuf, lats: &str, capital: f64, one_side: bool, max_age_ms: i64, market: &str, session: &str) -> Result<()> {
     use fa_core::CostScenario;
     use hf::{HfCfg, Policy, Sim};
     let mut files = Vec::new();
     csv_files(events, &mut files)?;
+    if !session.is_empty() {
+        files.retain(|f| f.file_name().map_or(false, |n| n == format!("{session}.csv").as_str()));
+    }
     files.sort();
+    anyhow::ensure!(!files.is_empty(), "no event files for session {session:?} under {}", events.display());
     let ev = fa_core::md::read_files(&files)?;
     let srcs: BTreeSet<&str> = ev.iter().map(|e| e.src.as_str()).collect();
     eprintln!("hf: {} events from {} files, sources {:?}", ev.len(), files.len(), srcs);
@@ -183,16 +191,17 @@ fn hf_grid(events: &PathBuf, out: &PathBuf, lats: &str, capital: f64, one_side: 
     let results: Vec<_> = cfgs.par_iter().map(|c| (c, Sim::new(c).run(&ev))).collect();
     std::fs::create_dir_all(out)?;
     let mut f = std::fs::File::create(out.join("hf_summary.csv"))?;
-    writeln!(f, "pair,latency_ms,policy,cost,offset,capital,margin_one_side,hours,signals,blocked_capital,units_signalled,units_matched,legged_attempts,observed_edge,pnl,costs,offset_units,max_open_units,residual_lots_end,sources")?;
+    writeln!(f, "pair,latency_ms,policy,cost,offset,capital,margin_one_side,hours,signals,blocked_capital,units_signalled,units_matched,legged_attempts,observed_edge,pnl,costs,offset_units,max_open_units,residual_lots_end,margin_ntd_hours,peak_margin,session,sources")?;
     let mut g = std::fs::File::create(out.join("hf_attempts.csv"))?;
     writeln!(g, "pair,latency_ms,policy,cost,offset,t_signal,month,dir,q,observed_net,units_matched,legged,cash,costs,pnl")?;
     let src = srcs.into_iter().collect::<Vec<_>>().join("+");
     for (c, (r, log)) in &results {
         let pair = format!("{}/{}", c.small.code(), c.big.code());
         let (lat, pol, cost) = (c.latency / 1_000_000, format!("{:?}", c.policy), format!("{:?}", c.cost));
-        writeln!(f, "{pair},{lat},{pol},{cost},{},{capital},{one_side},{:.3},{},{},{},{},{},{:.1},{:.1},{:.1},{},{},{},{src}",
+        writeln!(f, "{pair},{lat},{pol},{cost},{},{capital},{one_side},{:.3},{},{},{},{},{},{:.1},{:.1},{:.1},{},{},{},{:.0},{:.0},{},{src}",
             c.offset, r.hours, r.signals, r.blocked_capital, r.units_signalled, r.units_matched, r.legged_attempts,
-            r.observed_edge, r.pnl, r.costs, r.offset_units, r.max_open_units, r.residual_lots_end)?;
+            r.observed_edge, r.pnl, r.costs, r.offset_units, r.max_open_units, r.residual_lots_end, r.margin_ntd_hours, r.peak_margin,
+            if session.is_empty() { "all" } else { session })?;
         for a in log {
             writeln!(g, "{pair},{lat},{pol},{cost},{},{},{},{},{},{:.1},{},{},{:.1},{:.1},{:.1}", c.offset, a.t_signal, a.month, a.dir, a.q,
                 a.observed_net, a.units_matched, a.legged, a.cash, a.costs, a.cash - a.costs)?;
@@ -318,8 +327,8 @@ fn main() -> Result<()> {
     match &cli.cmd {
         Cmd::Grid { spec, out } => grid(&cli.ticks, spec, out),
         Cmd::Wf { spec, out, family_fields, train, test } => wf(&cli.ticks, spec, out, *family_fields, *train, *test),
-        Cmd::Hf { events, out, latencies_ms, capital, margin_one_side, max_age_ms, market } => {
-            hf_grid(events, out, latencies_ms, *capital, *margin_one_side, *max_age_ms, market)
+        Cmd::Hf { events, out, latencies_ms, capital, margin_one_side, max_age_ms, market, session } => {
+            hf_grid(events, out, latencies_ms, *capital, *margin_one_side, *max_age_ms, market, session)
         }
         Cmd::DbnToMd { input, out } => {
             for e in std::fs::read_dir(input)? {

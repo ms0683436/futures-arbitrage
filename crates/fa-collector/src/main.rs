@@ -304,10 +304,13 @@ async fn run_ticks(out: PathBuf) -> Result<()> {
     urls.sort();
     urls.dedup();
     eprintln!("[ticks] {} archives listed", urls.len());
-    for u in urls {
+    // TAIFEX publishes the newest archive in stages (the night part first, the day session
+    // after the close), so the two most recent files are always fetched again.
+    let n = urls.len();
+    for (i, u) in urls.into_iter().enumerate() {
         let name = u.rsplit('/').next().unwrap().to_string();
         let dest = out.join(&name);
-        if dest.exists() && fs::metadata(&dest)?.len() > 0 {
+        if i + 2 < n && dest.exists() && fs::metadata(&dest)?.len() > 0 {
             continue;
         }
         let bytes = client.get(&u).send().await?.error_for_status()?.bytes().await

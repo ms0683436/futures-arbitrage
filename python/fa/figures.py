@@ -30,7 +30,7 @@ def fig_theory_vs_exec():
     labels = ["Oracle: same-second\nclose, no spread", "Oracle: same-second\nclose, MIS spread",
               "Engine: 1 s latency\noptimistic spread", "Engine: 1 s latency\nMIS spread"]
     # oracle numbers from the zero-latency bound (th=8, base cost), see report section 3.1
-    vals = [8.24, 2.24, per_unit("MTX-TX|TakerTaker|lat1|base|opt|off0|th8|zero"), per_unit("MTX-TX|TakerTaker|lat1|base|cal|off0|th8|zero")]
+    vals = [8.24, 2.24, per_unit("MTX-TX|night|TakerTaker|lat1|base|opt|off0|th8|zero"), per_unit("MTX-TX|night|TakerTaker|lat1|base|cal|off0|th8|zero")]
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     bars = ax.bar(labels, vals, color=BLUE, width=0.55)
     ax.axhline(0, color=INK2, lw=0.8)
@@ -120,34 +120,74 @@ def fig_sox_pairs():
 
 
 def fig_offset():
-    """Per-unit gross and net P&L, same rule (taker, 1 s latency, base cost, MIS spreads, th 8, flip exit),
-    with and without the TAIFEX position offset."""
+    """Per-position net P&L, same rule (taker, 1 s latency, base cost, own-session MIS spreads,
+    threshold 8, flip exit), with and without offsetting, day and night sessions separately."""
     s = pd.read_csv(ROOT / "reports" / "inter" / "summary.csv").set_index("id")
     pairs = [("MTX-TX", 200), ("TMF-TX", 200), ("TMF-MTX", 50)]
-    fig, ax = plt.subplots(figsize=(7.4, 3.6))
-    x = np.arange(len(pairs))
-    w = 0.36
-    for k, (off, col, lab) in enumerate([("off0", ORANGE, "Close or settle (exit costs paid)"), ("off1", BLUE, "Position offset (entry costs only)")]):
-        vals = []
-        for pr, mult in pairs:
-            r = s.loc[f"{pr}|TakerTaker|lat1|base|cal|{off}|th8|flip"]
-            # positions opened: without offset every position needs an opening and a closing
-            # trade (units_traded counts both); with offset each trade opens a locked unit
-            opened = r.units_traded / 2 if off == "off0" else r.units_traded
-            vals.append(r.net / max(opened, 1) / mult)
-        bars = ax.bar(x + (k - 0.5) * w, vals, width=w - 0.04, color=col, label=lab)
-        for b, v in zip(bars, vals):
-            ax.text(b.get_x() + b.get_width() / 2, v - 0.3, f"{v:.1f}", ha="center", va="top", fontsize=8.5, color=INK)
-    ax.axhline(0, color=INK2, lw=0.8)
-    ax.set_xticks(x, [p for p, _ in pairs])
-    ax.set_ylabel("Net P&L per position opened (pts)")
-    ax.set_ylim(min(ax.get_ylim()[0], -1) * 1.15, 1)
-    ax.set_title("Offsetting halves the loss per position, but every pair still loses (taker, 1 s, threshold 8)", fontsize=10, loc="left", color=INK)
-    ax.legend(frameon=False, fontsize=8.5, loc="lower center", bbox_to_anchor=(0.5, -0.02), ncol=2)
-    ax.set_ylim(-17.5, 1)
-    ax.grid(axis="x", visible=False)
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.8), sharey=True)
+    for ax, sess in zip(axes, ["day", "night"]):
+        x = np.arange(len(pairs))
+        w = 0.36
+        for k, (off, col, lab) in enumerate([("off0", ORANGE, "Close or settle (exit costs paid)"), ("off1", BLUE, "Position offset (entry costs only)")]):
+            vals = []
+            for pr, mult in pairs:
+                r = s.loc[f"{pr}|{sess}|TakerTaker|lat1|base|cal|{off}|th8|flip"]
+                # without offset every position needs an opening and a closing trade
+                opened = r.units_traded / 2 if off == "off0" else r.units_traded
+                vals.append(r.net / max(opened, 1) / mult)
+            bars = ax.bar(x + (k - 0.5) * w, vals, width=w - 0.04, color=col, label=lab)
+            for b, v in zip(bars, vals):
+                ax.text(b.get_x() + b.get_width() / 2, v - 0.3, f"{v:.1f}", ha="center", va="top", fontsize=8.5, color=INK)
+        ax.axhline(0, color=INK2, lw=0.8)
+        ax.set_xticks(x, [p for p, _ in pairs])
+        ax.set_title(f"{sess.capitalize()} session (own spread calibration)", fontsize=9.5, loc="left", color=INK)
+        ax.grid(axis="x", visible=False)
+    axes[0].set_ylabel("Net P&L per position opened (pts)")
+    lo = min(a.get_ylim()[0] for a in axes)
+    axes[0].set_ylim(lo * 1.2, 1)
+    axes[1].legend(frameon=False, fontsize=8, loc="lower right")
+    fig.suptitle("Offsetting halves the loss per position; every pair still loses in both sessions", fontsize=10, x=0.01, ha="left", color=INK)
     fig.tight_layout()
     fig.savefig(FIG / "5_offset_vs_settle.png")
+
+
+def fig_sessions():
+    """Day vs night on live books: opportunity frequency and simulated net P&L by latency."""
+    opp = pd.read_csv(ROOT / "reports" / "sessions" / "opportunity_summary.csv")
+    opp = opp[(opp.scen == "low") & opp.offset]
+    pairs = ["MTX/TX", "TMF/TX", "TMF/MTX"]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8))
+    ax = axes[0]
+    x = np.arange(len(pairs))
+    for k, (sess, col) in enumerate([("day", ORANGE), ("night", BLUE)]):
+        v = [opp[(opp.session == sess) & (opp.pair == p)].episodes_per_hour.sum() for p in pairs]
+        h = opp[opp.session == sess].hours.max()
+        bars = ax.bar(x + (k - 0.5) * 0.36, v, width=0.32, color=col, label=f"{sess} ({h:.1f} h of books)")
+        for b, val in zip(bars, v):
+            ax.text(b.get_x() + b.get_width() / 2, val + 0.05, f"{val:.2f}", ha="center", va="bottom", fontsize=8.5, color=INK)
+    ax.set_xticks(x, pairs)
+    ax.set_ylabel("Opportunities per hour")
+    ax.set_title("Executable after entry costs (offset, low cost)", fontsize=9.5, loc="left", color=INK)
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    ax.grid(axis="x", visible=False)
+    ax = axes[1]
+    for sess, col in [("day", ORANGE), ("night", BLUE)]:
+        f = ROOT / "reports" / f"hf_mis_{sess}" / "hf_summary.csv"
+        if not f.exists():
+            continue
+        h = pd.read_csv(f)
+        h = h[(h.pair == "TMF/TX") & (h.cost == "Low") & h.offset]
+        for pol, ls in [("SmallFirst", "-"), ("Both", "--")]:
+            d = h[h.policy == pol].sort_values("latency_ms")
+            ax.plot(d.latency_ms.astype(str), d.pnl / d.hours, color=col, ls=ls, marker="o", ms=5, lw=2,
+                    label=f"{sess}, {'TMF leg first' if pol == 'SmallFirst' else 'both legs at once'}")
+    ax.axhline(0, color=INK2, lw=0.8)
+    ax.set_xlabel("Latency (ms); MIS snapshots are 0.5 s apart, so 0-200 ms look identical")
+    ax.set_ylabel("Net P&L per hour (NTD)")
+    ax.set_title("TMF/TX offset arbitrage, simulated on recorded books", fontsize=9.5, loc="left", color=INK)
+    ax.legend(frameon=False, fontsize=7.5, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(FIG / "6_day_vs_night.png")
 
 
 def main():
@@ -157,6 +197,7 @@ def main():
     fig_unf_sensitivity()
     fig_sox_pairs()
     fig_offset()
+    fig_sessions()
     print("figures ->", FIG)
 
 
