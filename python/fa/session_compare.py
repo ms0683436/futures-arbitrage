@@ -163,6 +163,44 @@ def opportunities(d: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return pd.DataFrame(rows), pd.DataFrame(eps)
 
 
+def capital_turnover() -> pd.DataFrame:
+    """Hours a unit's margin stays locked when the offset is filed as early as the rules allow
+    (07:00-14:30 Mon-Fri, filed 60 s after the entry), weighted by when the market is active
+    (TX trades per second of day in the 30-day archive). Night positions wait for 07:00; a
+    Friday night waits for Monday."""
+    b = pd.read_csv(ROOT / "data" / "processed" / "bars_1s.csv")
+    b = b[(b.leg == 0) & (b["prod"] == "TX")]
+    t = pd.to_datetime(b.ts, unit="s")  # ts is already Taipei wall clock
+    sod = (b.ts % 86400).to_numpy()
+    sess = session_of_sod(sod)
+    # weekday of the trading session that the second belongs to (night after midnight -> previous day)
+    wd = np.where((sess == "night") & (sod < DAY[0]), (t.dt.day_of_week.to_numpy() - 1) % 7, t.dt.day_of_week.to_numpy())
+    hold = np.where(sess == "day", 60 / 3600,
+                    np.where(sod >= 15 * 3600, (24 * 3600 - sod + 7 * 3600) / 3600, (7 * 3600 - sod) / 3600))
+    hold = hold + np.where((sess == "night") & (wd == 4), 48.0, 0.0)  # Friday night -> Monday 07:00
+    w = b.n.to_numpy(float)
+    rows = []
+    for s_ in ("day", "night"):
+        m = sess == s_
+        rows.append(dict(session=s_, hold_hours_trade_weighted=float(np.average(hold[m], weights=w[m])),
+                         hold_hours_median=float(np.median(hold[m])),
+                         hold_hours_max=float(hold[m].max())))
+    return pd.DataFrame(rows)
+
+
+def bursts(eps: pd.DataFrame, gap_s=60) -> pd.DataFrame:
+    """Episodes are not independent: a fast move produces many in a row. A burst = episodes of
+    the same session/pair/scenario less than `gap_s` apart."""
+    rows = []
+    for k, g in eps.groupby(["session", "pair", "scen", "offset"]):
+        t = np.sort(g.t0.to_numpy())
+        nb = 1 + int((np.diff(t) > gap_s * 1e9).sum()) if len(t) else 0
+        lab = np.r_[0, np.cumsum(np.diff(t) > gap_s * 1e9)]
+        rows.append(dict(zip(["session", "pair", "scen", "offset"], k), bursts=nb,
+                         largest_burst_share=float(np.bincount(lab).max() / len(t))))
+    return pd.DataFrame(rows)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     pd.set_option("display.width", 250)
@@ -170,6 +208,9 @@ def main():
     a = archive_liquidity()
     a.to_csv(OUT / "archive_liquidity.csv", index=False)
     print(a.round(2).to_string())
+    ct = capital_turnover()
+    ct.to_csv(OUT / "capital_turnover.csv", index=False)
+    print(ct.round(2).to_string())
     d_all = load_md("mis", next_month=True)
     if d_all.empty:
         print("no live book data")
@@ -194,6 +235,7 @@ def main():
             single_snapshot_share=("snapshots", lambda v: (v == 1).mean()), peak_net_med=("peak_net", "median"),
             peak_net_sum=("peak_net", "sum")).reset_index()
         s = s.merge(e, on=["session", "pair", "scen", "offset"], how="left")
+        s = s.merge(bursts(eps), on=["session", "pair", "scen", "offset"], how="left")
     s.to_csv(OUT / "opportunity_summary.csv", index=False)
     print(s.round(2).to_string())
 

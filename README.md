@@ -25,6 +25,13 @@ real high-resolution data is available: TX/MTX/TMF offset arbitrage at 20-200 ms
 ES/MES or NQ/MNQ order-book arbitrage. They need a SinoPac account with a Shioaji API key
 and a Databento API key; REPORT §7.1 lists what is needed and how to apply.
 
+Day vs night session (REPORT §3.5): both sessions are calibrated and backtested separately
+(own spreads, depth, fill model). The day session is structurally better for offset
+arbitrage, because day positions can be offset the same day: margin is locked for minutes
+instead of about 19 hours on average (64 hours over a weekend). It also trades 2-4x more
+contracts per hour. Opportunity counts and net P&L cannot yet tell the sessions apart:
+there are only 1-3 fast-market bursts in each sample.
+
 ## Layout
 
 ```
@@ -48,6 +55,8 @@ python/fa/
   specs.py          parameter grids for the Rust engine
   walkforward.py    walk-forward / OOS selection over Rust grid output
   mis_analysis.py   executable (bid/ask) arbitrage scan, half-spread calibration
+  session_compare.py day vs night: liquidity, depth, spreads, opportunity frequency/duration,
+                    margin lock-up; per-session half-spreads for the trade-based engine
   rec_fubon.py      Fubon Neo recorder (backup source, untested without an account)
   calendar_daily.py 2019-2026 calendar-spread study
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs

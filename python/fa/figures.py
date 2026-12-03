@@ -160,14 +160,18 @@ def fig_sessions():
     ax = axes[0]
     x = np.arange(len(pairs))
     for k, (sess, col) in enumerate([("day", ORANGE), ("night", BLUE)]):
-        v = [opp[(opp.session == sess) & (opp.pair == p)].episodes_per_hour.sum() for p in pairs]
+        sel = [opp[(opp.session == sess) & (opp.pair == p)] for p in pairs]
+        v = [r.episodes_per_hour.sum() for r in sel]
+        nb = [int(r.bursts.fillna(0).sum()) if "bursts" in r else 0 for r in sel]
         h = opp[opp.session == sess].hours.max()
         bars = ax.bar(x + (k - 0.5) * 0.36, v, width=0.32, color=col, label=f"{sess} ({h:.1f} h of books)")
-        for b, val in zip(bars, v):
-            ax.text(b.get_x() + b.get_width() / 2, val + 0.05, f"{val:.2f}", ha="center", va="bottom", fontsize=8.5, color=INK)
+        for b, val, n in zip(bars, v, nb):
+            ax.text(b.get_x() + b.get_width() / 2, val + 0.05, f"{val:.1f}\n{n} burst{'s' if n != 1 else ''}",
+                    ha="center", va="bottom", fontsize=8, color=INK)
     ax.set_xticks(x, pairs)
     ax.set_ylabel("Opportunities per hour")
     ax.set_title("Executable after entry costs (offset, low cost)", fontsize=9.5, loc="left", color=INK)
+    ax.set_ylim(0, max(ax.get_ylim()[1], 1) * 1.25)
     ax.legend(frameon=False, fontsize=8, loc="upper left")
     ax.grid(axis="x", visible=False)
     ax = axes[1]
