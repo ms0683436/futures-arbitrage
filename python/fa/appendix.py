@@ -47,20 +47,24 @@ def main():
     md += ["", "**A1b. 部位互抵：事件驅動模擬（Rust `fa-backtest hf`，low 成本，NTD）**", "",
            "資料來源與時數見表下。每次訊號以五檔 VWAP 計算扣除進場成本後的淨利；委託在「訊號時間 + 延遲」"
            "碰到當時的委託簿。both = 兩腿同時送 IOC；small/big = 先送小（大）契約那一腿的 IOC，"
-           "成交多少再以市價對沖另一腿，深度不足時剩餘量在之後的報價繼續成交。資金上限 300 萬元，兩腿都計保證金，"
-           "夜盤部位要等隔天 07:00 後才能互抵。**MIS 快照間隔約 0.5 秒，所以 0–200 毫秒的結果相同，不代表真實的毫秒延遲。**", ""]
-    hf = ROOT / "reports" / "hf_mis" / "hf_summary.csv"
-    if hf.exists():
+           "成交多少再以市價對沖另一腿，深度不足時剩餘量在之後的報價繼續成交。資金上限 300 萬元，兩腿都計保證金。"
+           "日盤部位在 14:30 前可當天互抵；夜盤部位要等隔天 07:00 後才能互抵（週五夜盤等到週一）。**MIS 快照間隔約 0.5 秒，所以 0–200 毫秒的結果相同，不代表真實的毫秒延遲。**", ""]
+    for sess, name in (("day", "日盤"), ("night", "夜盤")):
+        hf = ROOT / "reports" / f"hf_mis_{sess}" / "hf_summary.csv"
+        if not hf.exists():
+            continue
         h = pd.read_csv(hf)
         h = h[(h.cost == "Low") & h.offset & h.latency_ms.isin([0, 200, 500, 1000])]
-        md += ["| 配對 | 延遲（毫秒） | 執行 | 訊號 | 資金不足而放棄 | 成交單位 | 單腿成交 | 觀察到的淨利 | 實際淨利 |",
-               "|---|---|---|---|---|---|---|---|---|"]
+        if h.empty or h.hours.iloc[0] <= 0:
+            continue
+        md += ["", f"*{name}*（{h.hours.iloc[0]:.1f} 小時）", "",
+               "| 配對 | 延遲（毫秒） | 執行 | 訊號 | 資金不足而放棄 | 成交單位 | 單腿成交 | 觀察到的淨利 | 實際淨利 | 保證金占用（萬元·時） |",
+               "|---|---|---|---|---|---|---|---|---|---|"]
         for r in h.sort_values(["pair", "latency_ms", "policy"]).itertuples():
             pol = {"Both": "both", "SmallFirst": "small", "BigFirst": "big"}[r.policy]
             md.append(f"| {r.pair} | {r.latency_ms} | {pol} | {r.signals} | {r.blocked_capital} | {r.units_matched} | "
-                      f"{r.legged_attempts} | {r.observed_edge:,.0f} | {r.pnl:,.0f} |")
-        md += ["", f"資料：{h.sources.iloc[0]}，{h.hours.iloc[0]:.1f} 小時。完整結果（含不互抵、base/high 成本、"
-               "單邊保證金）見 `reports/hf_mis*/`。"]
+                      f"{r.legged_attempts} | {r.observed_edge:,.0f} | {r.pnl:,.0f} | {r.margin_ntd_hours / 1e4:,.0f} |")
+    md += ["", "完整結果（含不互抵、base/high 成本、單邊保證金）見 `reports/hf_mis_{day,night}*/`。"]
     md += ["", "**A3. 買賣價差（中位數，點）**", "", "| 合約 | 夜盤 | 快照數 | 價差中位數 | 第 90 百分位 | 買量中位數 | 賣量中位數 |",
            "|---|---|---|---|---|---|---|"]
     for r in mis.itertuples():
