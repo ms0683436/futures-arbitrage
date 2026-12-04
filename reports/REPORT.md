@@ -135,7 +135,7 @@
 - **損益**：兩邊都以**申請當日的結算價**計算，所以損益等於進場時鎖定的價差。
 - **費用**：FAQ 第 40 題明言**不需要再付手續費**。期交稅是對「買賣」與「到期結算」課徵，互抵兩者都不是。有一篇券商文章也寫明不收稅，但期交所 FAQ 只提到手續費。**這點請向券商確認；若要課稅，互抵的好處會減少約一半的稅。**
 - **API**：Shioaji 的文件沒有互抵功能（只能查未平倉部位）。實務上要用券商軟體或臨櫃申請，所以本專案模擬時假設最後一筆成交後 60 秒才互抵。夜盤建立的部位要等隔天 07:00 之後才能互抵，期間仍佔用保證金。
-- **有互抵 API 的券商**（2026-12-03 查證）：**群益期貨**的官方 API 文件（SKCOM `SKOrderLib`，[互抵函式頁](https://www.capital.com.tw/apiforum/docs/atlObjFunction/taiwanFutures/orderFuturesOffSet/)）有三個互抵函式：`SendTXOffset`（大小台）、`SendTFOffset`（大小台／電／金）、`SendTFOffsetNew`（大、小、微台，唯一支援微台）。文件沒有寫申報時間限制，也沒有說明每天可呼叫幾次，要向群益確認；元大 SPARK API 的國內期貨文件沒有互抵功能。群益 API 是 Windows COM 元件，需要 Windows 主機。互抵必須在同一帳戶，所以下單和互抵都要在群益；行情仍可用任何來源錄製。元大、統一、康和、國票的下單軟體有「大小台互抵」按鈕，但那是手動操作，不是 API。
+- **有互抵 API 的券商**（2026-12-03 查證）：**群益期貨**的官方 API 文件（SKCOM `SKOrderLib`，[互抵函式頁](https://www.capital.com.tw/apiforum/docs/atlObjFunction/taiwanFutures/orderFuturesOffSet/)）有三個互抵函式：`SendTXOffset`（大小台）、`SendTFOffset`（大小台／電／金）、`SendTFOffsetNew`（大、小、微台，唯一支援微台）。文件沒有寫申報時間限制，也沒有說明每天可呼叫幾次，要向群益確認；元大 SPARK API 的國內期貨文件沒有互抵功能。群益 API 是 Windows COM 元件，需要 Windows 主機。互抵必須在同一帳戶，所以下單和互抵都要在群益；行情仍可用任何來源錄製。元大、統一、康和、國票的下單軟體有「大小台互抵」按鈕，但那是手動操作，不是 API。群益的行情 API（`SKQuoteLib`，[五檔](https://www.capital.com.tw/apiforum/docs/atlObjFunction/domesticQuote/realTimeQuotes/getQuoteBest5/)、[成交明細](https://www.capital.com.tw/apiforum/docs/atlObjFunction/domesticQuote/realTimeQuotes/getQuoteTicks/)）是推播。成交有「時分秒＋毫秒微秒」欄位，但文件沒說明精度，也沒說明是交易所時間還是主機時間；**五檔事件完全沒有時間戳**，只能用本機收到的時間。五檔最多同時訂閱 10 檔，夠用（近月與次月的 TX/MTX/TMF 共 6 檔）。所以毫秒驗證的行情仍以 Shioaji（五檔有交易所微秒時間戳）為主；群益適合用來實際下單和互抵，並記錄自己的實際延遲。
 
 | 每單位成本（點，base） | MTX/TX（TX 點） | TMF/TX（TX 點） | TMF/MTX（MTX 點） |
 |---|---|---|---|
