@@ -430,7 +430,7 @@
 
 | 項目 | 用途 | 申請方式 | 本研究的狀態 |
 |---|---|---|---|
-| **永豐金證券＋期貨帳戶、Shioaji API Key / Secret Key** | 錄製 TX/MTX/TMF 微秒級五檔與逐筆，驗證 20–200 毫秒互抵套利 | 開立永豐證券與期貨帳戶 → 在永豐金證券網站的 API 管理頁面簽署 API 使用條款並產生 API Key/Secret（依 Shioaji 文件「Prerequisites：Open Account、Terms of Service、Token」）。只收行情不需要 CA 憑證 | 收集器已完成並通過文件範例測試，等帳號 |
+| **永豐金證券帳戶（期貨戶視情況）、Shioaji API Key / Secret Key** | 錄製 TX/MTX/TMF 微秒級五檔與逐筆，驗證 20–200 毫秒互抵套利 | 只錄行情：文件記載的開戶流程是「DAWHO+大戶投」（銀行戶＋證券戶），文件沒有說收期貨行情需要期貨戶；建 API Key 時勾「行情／資料」權限、完成證券簽署與登入測試，登入後訂閱 `TXFR1` 試試，收不到再開期貨戶（建議先問營業員）。即時行情訂閱不計流量，訂閱上限 200 檔。要用 Shioaji 下期貨單才需要期貨戶、期貨簽署、期貨下單測試與 CA 憑證；若互抵套利實際交易改在群益，永豐不必開期貨戶 | 收集器已完成並通過文件範例測試，等帳號 |
 | **一台常開的主機（建議在台灣）** | 長期執行 `scripts/collect_live.sh`。Shioaji 的金鑰要放在那台主機的 `.env`，不能透過這個雲端環境的代理注入；雲端環境閒置後背景程式也會被停止 | 任何 Linux/macOS/Windows（`rshioaji` 有 Linux x86_64、macOS arm64、Windows x86_64 版本），安裝 Rust 與 `uv tool install rshioaji` | — |
 | **Databento API Key** | 下載 CME ES/MES/NQ/MNQ 委託簿，驗證大小契約套利 | databento.com 註冊（第三方評測稱新帳號有 USD 125 額度，請以官網為準）→ Portal 產生 API Key。在雲端工作階段中，會跳出安全表單讓你輸入（不會出現在對話中）；或在自己主機設定環境變數 `DATABENTO_API_KEY` | 你這次拒絕提供；管線已就緒 |
 | （若要實際做互抵）**群益期貨帳戶 + 群益 API 權限**、一台 Windows 主機 | 唯一查到有互抵 API 的券商，下單與互抵可以全部程式化 | 開立群益期貨帳戶 → 簽署 API 使用同意書、申請憑證 → 下載 SKCOM 元件。先向營業員確認互抵的截止時間、每天可申請幾次、是否收費或課稅 | 尚未實作；目前只在研究階段，不需要 |
