@@ -1,0 +1,44 @@
+# Builds a static Linux x86_64 fa-collector (read-only market data, no order code) and
+# publishes it as the asset of the `collector-latest` release, so scripts/gcp_setup.sh can
+# install it on a small VM without a Rust toolchain.
+name: release-collector
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/fa-core/**"
+      - "crates/fa-collector/**"
+      - "Cargo.lock"
+      - ".github/workflows/release-collector.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        env:
+          CC_x86_64_unknown_linux_musl: gcc
+        run: |
+          cargo build --release -p fa-collector --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/fa-collector fa-collector-x86_64-linux-musl
+          ./fa-collector-x86_64-linux-musl --help > /dev/null
+          sha256sum fa-collector-x86_64-linux-musl > fa-collector-x86_64-linux-musl.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view collector-latest >/dev/null 2>&1 || \
+            gh release create collector-latest --title "Collector binary (Linux x86_64, static)" \
+              --notes "Prebuilt fa-collector for scripts/gcp_setup.sh. Read-only market data; no order code."
+          gh release upload collector-latest fa-collector-x86_64-linux-musl fa-collector-x86_64-linux-musl.sha256 --clobber
+          gh release edit collector-latest --notes "Prebuilt fa-collector for scripts/gcp_setup.sh. Read-only market data; no order code. Built from ${GITHUB_SHA}."

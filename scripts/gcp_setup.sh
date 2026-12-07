@@ -33,9 +33,15 @@ echo "== repository and collector binary"
 [ -d "$DIR/.git" ] || git clone -q "$REPO" "$DIR"
 git -C "$DIR" pull -q --ff-only
 mkdir -p "$DIR/target/release" "$DIR/logs"
-curl -fsSL "$BIN_URL" -o "$DIR/target/release/fa-collector.new"
-chmod +x "$DIR/target/release/fa-collector.new"
-mv "$DIR/target/release/fa-collector.new" "$DIR/target/release/fa-collector"
+if curl -fsSL "$BIN_URL" -o "$DIR/target/release/fa-collector.new"; then
+  chmod +x "$DIR/target/release/fa-collector.new"
+  mv "$DIR/target/release/fa-collector.new" "$DIR/target/release/fa-collector"
+else
+  echo "prebuilt binary not available; building from source (10-30 min on e2-micro)"
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential >/dev/null
+  [ -x "$HOME/.cargo/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null
+  (cd "$DIR" && "$HOME/.cargo/bin/cargo" build --release -q -p fa-collector)
+fi
 "$DIR/target/release/fa-collector" --help >/dev/null
 
 echo "== uv + rshioaji"
