@@ -15,8 +15,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p logs
-cargo build --release -q -p fa-collector || exit 1
 BIN=./target/release/fa-collector
+# build from source when Rust is installed; otherwise use the prebuilt binary (scripts/gcp_setup.sh)
+if command -v cargo >/dev/null; then cargo build --release -q -p fa-collector || exit 1; fi
+[ -x "$BIN" ] || { echo "missing $BIN (install Rust or run scripts/gcp_setup.sh)" >&2; exit 1; }
 
 loop() { # name, command...
   local name=$1; shift
@@ -30,14 +32,14 @@ loop() { # name, command...
 
 loop mis $BIN mis --out data/live --interval-ms 500 &
 
-if [ -f .env ] && grep -q '^SJ_API_KEY=' .env && command -v shioaji >/dev/null; then
+if [ -f .env ] && grep -q '^SJ_API_KEY=..*' .env && command -v shioaji >/dev/null; then
   set -a; . ./.env; set +a
   # works whether `server start` daemonizes or stays in the foreground; `server check`
   # is the watchdog
-  shioaji server start --production >> logs/shioaji-server.log 2>&1 &
+  shioaji server start --production --no-open >> logs/shioaji-server.log 2>&1 &
   (while true; do
      sleep 60
-     shioaji server check >/dev/null 2>&1 || shioaji server start --production >> logs/shioaji-server.log 2>&1 &
+     shioaji server check >/dev/null 2>&1 || shioaji server start --production --no-open >> logs/shioaji-server.log 2>&1 &
    done) &
   sleep 20
   loop shioaji $BIN shioaji --codes TXFR1,MXFR1,TMFR1,TXFR2,MXFR2,TMFR2 --out data/md/shioaji &
