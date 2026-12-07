@@ -76,6 +76,9 @@ cargo build --release && cargo test
 nohup ./target/release/fa-collector mis > logs/mis.log 2>&1 &   # live books, day + night sessions
 scripts/run_all.sh
 scripts/collect_live.sh        # long-running: MIS + Shioaji (if .env has SJ_API_KEY/SJ_SEC_KEY) + daily ticks
+# always-on VM (e.g. Google Cloud e2-micro, asia-east1): installs a prebuilt collector,
+# rshioaji and a systemd service running collect_live.sh
+curl -fsSL https://raw.githubusercontent.com/ms0683436/futures-arbitrage/main/scripts/gcp_setup.sh | bash
 ```
 
 Suggested cron entry for the TAIFEX tick archive, weekdays at 18:00 Taipei time:
