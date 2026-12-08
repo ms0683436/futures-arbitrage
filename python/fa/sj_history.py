@@ -111,7 +111,7 @@ def rel(p: Path) -> str:
 def load_env() -> None:
     f = ROOT / ".env"
     if f.exists():
-        for line in f.read_text().splitlines():
+        for line in f.read_text(encoding="utf-8-sig").splitlines():  # Notepad may add a BOM
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
