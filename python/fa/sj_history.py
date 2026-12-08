@@ -13,8 +13,10 @@ SJ_API_KEY / SJ_SEC_KEY in ../.env or the environment.
 fetch  One query per contract and trading day (continuous contracts TXFR1, MXFR1, TMFR1 by
        default; TMF trades since 2024-07-29). Raw answers are cached in
        data/raw/shioaji_ticks/<code>/<YYYY-MM-DD>.csv.gz, so a rerun only fetches what is
-       missing. Historical queries count against the daily traffic quota: the quota is read
-       with api.usage() and fetching stops (rerun tomorrow) when less than --reserve-mb is left.
+       missing. Historical queries count against the daily traffic quota (500 MB for accounts
+       without API futures trades in the last 30 days; resets 08:00 Taipei): the quota is read
+       with api.usage() and fetching stops when less than --reserve-mb is left. Shioaji allows
+       only 10 ticks queries during trading hours, so fetch refuses to run in a session.
 check  The Shioaji docs do not state the clock of historical `ts` (UTC epoch, or Taipei
        wall clock stored as if UTC). On days that are also in the TAIFEX 30-day archive this
        matches per-second traded volume under both readings, and compares prices with the
@@ -129,7 +131,20 @@ def ticks_to_frame(t) -> pd.DataFrame:
     return d
 
 
+def in_session(now: pd.Timestamp | None = None) -> bool:
+    """TAIFEX day (08:45-13:45) or night (15:00-05:00) session, Taipei time. Shioaji's rules
+    allow at most 10 `ticks` queries during trading hours, so backfill runs outside them."""
+    t = now or pd.Timestamp.now(tz="Asia/Taipei")
+    sod, wd = t.hour * 60 + t.minute, t.weekday()
+    if wd < 5 and (8 * 60 + 40 <= sod < 13 * 60 + 50 or sod >= 14 * 60 + 55):
+        return True
+    return 1 <= wd <= 5 and sod < 5 * 60 + 5  # night session after midnight (Tue-Sat)
+
+
 def fetch(a) -> None:
+    if in_session() and not a.force:
+        sys.exit("TAIFEX is trading now; Shioaji allows only 10 ticks queries during trading hours.\n"
+                 "Run between 05:05-08:40 or 13:50-14:55 Taipei (traffic quota resets at 08:00), or on weekends.")
     load_env()
     key, sec = os.environ.get("SJ_API_KEY"), os.environ.get("SJ_SEC_KEY")
     if not key or not sec:
@@ -164,6 +179,9 @@ def fetch(a) -> None:
                 if left < a.reserve_mb:
                     print(f"stopping: {left:.0f} MB of daily traffic left (< {a.reserve_mb}). Rerun tomorrow; it resumes.")
                     break
+            if in_session() and not a.force:
+                print("trading session started: stopping (rerun after the close; it resumes)")
+                break
             for attempt in range(3):
                 try:
                     t = api.ticks(contract=contract(c), date=d.isoformat(), timeout=30000)
@@ -171,9 +189,13 @@ def fetch(a) -> None:
                     break
                 except Exception as e:
                     print(f"[{c} {d}] attempt {attempt + 1}: {e}")
-                    time.sleep(3 * (attempt + 1))
+                    time.sleep(12 * (attempt + 1))  # over the rate limit Shioaji pauses service for 1 min
             else:
                 continue
+            if df.empty and remaining_mb() < a.reserve_mb:
+                # over the quota Shioaji returns empty ticks: do not cache that as a holiday
+                print(f"empty answer with the traffic quota used up: stopping at {c} {d}. Rerun after 08:00 Taipei.")
+                break
             p = raw_path(c, d)
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_suffix(".tmp")
@@ -428,7 +450,8 @@ def main() -> None:
     f.add_argument("--start", default=TMF_START.isoformat())
     f.add_argument("--end", default=None, help="default today")
     f.add_argument("--reserve-mb", type=float, default=50, help="stop when less daily traffic than this is left")
-    f.add_argument("--pause", type=float, default=0.3, help="seconds between queries")
+    f.add_argument("--pause", type=float, default=0.3, help="seconds between queries (limit: 50 per 10 s)")
+    f.add_argument("--force", action="store_true", help="run during trading hours (not recommended)")
     for p in (f, sub.add_parser("check"), sub.add_parser("build")):
         p.add_argument("--codes", default="TXFR1,MXFR1,TMFR1")
     sub.add_parser("scan")
