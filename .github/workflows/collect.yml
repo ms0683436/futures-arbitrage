@@ -1,28 +1,39 @@
-# Continuous market-data collection on GitHub-hosted runners (read-only market data; this
-# repository contains no order-routing code).
+# Market-data recording on GitHub-hosted runners: TAIFEX MIS 5-level books (no account) and,
+# when the keys are set, Shioaji millisecond ticks + books. Read-only market data: this
+# repository contains no order-routing code, and the Shioaji server is only used for quotes.
 #
-# OFF BY DEFAULT. It only runs when the repository variable COLLECT_MARKET_DATA is "true"
-# (Settings -> Secrets and variables -> Actions -> Variables). Before enabling it, note:
-#   * Artifacts of a public repository can be downloaded by any signed-in GitHub user. TAIFEX
-#     data is subject to TAIFEX's terms of use, so make the repository private first or keep
-#     this disabled and run the collector on your own machine (see README).
-#   * Artifacts are kept for 90 days. Download them periodically
-#     (`gh run download -n <name>`) into data/ to grow the history.
-#   * GitHub may start scheduled runs late or skip them under load.
+# OFF BY DEFAULT. Setup (Settings -> Secrets and variables -> Actions):
+#   Variables: COLLECT_MARKET_DATA = true
+#              DATA_REPO           = <you>/futures-arbitrage-data   (a PRIVATE repository)
+#   Secrets:   DATA_REPO_TOKEN     fine-grained token: only that repository, Contents read/write
+#              SJ_API_KEY, SJ_SEC_KEY   optional (SinoPac API key pair); MIS only without them
+#
+# This repository is public, so nothing is uploaded as a workflow artifact (anyone could
+# download it). Recordings go only to the private DATA_REPO (scripts/gha_push_data.sh);
+# merge them locally with `python -m fa.cloud_data <DATA_REPO>`. Logs here show row counts.
+#
+# Schedule (Taipei time; GitHub may start scheduled runs 5-30 min late or skip one under
+# load, so consecutive runs overlap and the merge drops the duplicate rows):
+#   08:15 day session until 13:50 · 14:40, 19:30, 00:30 night session until 05:05
+#   18:20 TAIFEX 30-day tick archives
 name: collect-market-data
 
 on:
   schedule:
-    - cron: "0 10 * * 1-5"    # 18:00 Taipei: TAIFEX 30-day tick archives (idempotent)
-    - cron: "35 0 * * 1-5"    # 08:35 Taipei: day-session books (until ~14:25)
-    - cron: "50 6 * * 1-5"    # 14:50 Taipei: night session, part 1
-    - cron: "40 12 * * 1-5"   # 20:40 Taipei: night session, part 2
-    - cron: "30 18 * * 1-5"   # 02:30 Taipei: night session, part 3 (to 05:05)
+    - cron: "15 0 * * 1-5"    # 08:15 Taipei: day session (08:45-13:45)
+    - cron: "40 6 * * 1-5"    # 14:40 Taipei: night session, part 1
+    - cron: "30 11 * * 1-5"   # 19:30 Taipei: night session, part 2
+    - cron: "30 16 * * 1-5"   # 00:30 Taipei (next day): night session, part 3, to 05:05
+    - cron: "20 10 * * 1-5"   # 18:20 Taipei: TAIFEX 30-day tick archives (idempotent)
   workflow_dispatch:
     inputs:
       minutes:
-        description: "MIS recording length in minutes (0 = tick archives only)"
-        default: "0"
+        description: "Recording length in minutes for a test run (0 = until the current session ends)"
+        default: "10"
+      ticks:
+        description: "Download the TAIFEX tick archives instead of recording"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,20 +43,47 @@ jobs:
     if: vars.COLLECT_MARKET_DATA == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    env:
+      DATA_REPO: ${{ vars.DATA_REPO }}
+      DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+      TICKS: ${{ github.event.schedule == '20 10 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.ticks) }}
     steps:
+      - name: Check setup
+        run: |
+          echo "JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
+          if [ -z "$DATA_REPO" ] || [ -z "$DATA_REPO_TOKEN" ]; then
+            echo "::error::Set the DATA_REPO variable and the DATA_REPO_TOKEN secret (a private repository). Nothing is recorded without them, because this repository's artifacts would be public."
+            exit 1
+          fi
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p fa-collector
+      - name: Collector binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # prebuilt static binary from release-collector.yml; build from source if missing
+          mkdir -p target/release
+          if gh release download collector-latest -R "$GITHUB_REPOSITORY" -p fa-collector-x86_64-linux-musl -O target/release/fa-collector 2>/dev/null; then
+            chmod +x target/release/fa-collector
+          else
+            cargo build --release -q -p fa-collector
+          fi
+          ./target/release/fa-collector --help > /dev/null
+      - name: Shioaji CLI (rshioaji)
+        if: env.TICKS != 'true'
+        env:
+          HAS_KEY: ${{ secrets.SJ_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" = true ]; then pipx install rshioaji > /dev/null && (shioaji version || true); fi
       - name: TAIFEX tick archives
-        if: github.event.schedule == '0 10 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.minutes == '0')
+        if: env.TICKS == 'true'
         run: ./target/release/fa-collector taifex-ticks --out data/raw/taifex_ticks
-      - name: MIS 5-level books
-        if: (github.event_name == 'schedule' && github.event.schedule != '0 10 * * 1-5') || (github.event_name == 'workflow_dispatch' && inputs.minutes != '0')
-        run: ./target/release/fa-collector mis --out data/live --interval-ms 500 --minutes ${{ inputs.minutes || '345' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: market-data-${{ github.run_id }}
-          path: data/
-          retention-days: 90
-          if-no-files-found: ignore
+      - name: Record
+        if: env.TICKS != 'true'
+        env:
+          SJ_API_KEY: ${{ secrets.SJ_API_KEY }}
+          SJ_SEC_KEY: ${{ secrets.SJ_SEC_KEY }}
+          MINUTES: ${{ github.event_name == 'workflow_dispatch' && inputs.minutes || '' }}
+        run: scripts/gha_record.sh
+      - name: Push to the private data repository
+        if: always() && env.DATA_REPO != '' && env.DATA_REPO_TOKEN != ''
+        run: scripts/gha_push_data.sh

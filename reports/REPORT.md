@@ -109,7 +109,7 @@
 - `scripts/collect_live.sh`：在你的主機上長期執行所有收集器。
 - `fa-collector taifex-ticks`：只補抓新檔，可重複執行。建議每日排程，把 30 天的保存窗口逐步累積成長期資料庫。
 - `fa-collector mis`：自動判斷日盤/夜盤與近月/次月合約。只在報價變動時寫入 `mis_<盤別>.csv`，每次輪詢寫一列到 `polls_<盤別>.csv`。
-- `.github/workflows/collect.yml`：可在 GitHub 主機上排程執行上面兩個收集器（**預設關閉**）。公開 repo 的 artifact 任何登入者都能下載，期交所資料也有使用條款，所以請先把 repo 設為私有再開啟。
+- `.github/workflows/collect.yml`：在 GitHub 主機上排程錄製 MIS 與 Shioaji（**預設關閉**）。每個交易日 1 次日盤、3 次互相重疊的夜盤錄製，18:20 抓逐筆檔。因為這個 repo 是公開的，**不上傳 artifact**，每次錄製只推送到你的**私有**資料 repo（`scripts/gha_push_data.sh`）；`python -m fa.cloud_data` 拉回並合併重疊部分。
 
 ## 2. 交易成本、保證金、資金
 
@@ -431,7 +431,7 @@
 | 項目 | 用途 | 申請方式 | 本研究的狀態 |
 |---|---|---|---|
 | **永豐金證券帳戶（期貨戶視情況）、Shioaji API Key / Secret Key** | 錄製 TX/MTX/TMF 微秒級五檔與逐筆，驗證 20–200 毫秒互抵套利 | 只錄行情：文件記載的開戶流程是「DAWHO+大戶投」（銀行戶＋證券戶），文件沒有說收期貨行情需要期貨戶；建 API Key 時勾「行情／資料」權限、完成證券簽署與登入測試，登入後訂閱 `TXFR1` 試試，收不到再開期貨戶（建議先問營業員）。即時行情訂閱不計流量，訂閱上限 200 檔。要用 Shioaji 下期貨單才需要期貨戶、期貨簽署、期貨下單測試與 CA 憑證；若互抵套利實際交易改在群益，永豐不必開期貨戶 | 收集器已完成並通過文件範例測試，等帳號 |
-| **一台常開的主機（建議在台灣）** — 例如 Google Cloud `asia-east1` 的 e2-micro（Google AI Pro 每月附 10 美元額度）；`scripts/gcp_setup.sh` 一次裝好 | 長期執行 `scripts/collect_live.sh`。Shioaji 的金鑰要放在那台主機的 `.env`，不能透過這個雲端環境的代理注入；雲端環境閒置後背景程式也會被停止 | 任何 Linux/macOS/Windows（`rshioaji` 有 Linux x86_64、macOS arm64、Windows x86_64 版本），安裝 Rust 與 `uv tool install rshioaji` | — |
+| **一台常開的主機（建議在台灣）** — 例如 Google Cloud `asia-east1` 的 e2-micro（`scripts/gcp_setup.sh` 一次裝好）；或改用 **GitHub Actions**（`collect.yml`，免費但主機在美國、排程可能延遲，需要一個私有資料 repo 與 fine-grained token） | 長期執行 `scripts/collect_live.sh`。Shioaji 的金鑰要放在那台主機的 `.env`，不能透過這個雲端環境的代理注入；雲端環境閒置後背景程式也會被停止 | 任何 Linux/macOS/Windows（`rshioaji` 有 Linux x86_64、macOS arm64、Windows x86_64 版本），安裝 Rust 與 `uv tool install rshioaji` | — |
 | **Databento API Key** | 下載 CME ES/MES/NQ/MNQ 委託簿，驗證大小契約套利 | databento.com 註冊（第三方評測稱新帳號有 USD 125 額度，請以官網為準）→ Portal 產生 API Key。在雲端工作階段中，會跳出安全表單讓你輸入（不會出現在對話中）；或在自己主機設定環境變數 `DATABENTO_API_KEY` | 你這次拒絕提供；管線已就緒 |
 | （若要實際做互抵）**群益期貨帳戶 + 群益 API 權限**、一台 Windows 主機 | 唯一查到有互抵 API 的券商，下單與互抵可以全部程式化 | 開立群益期貨帳戶 → 簽署 API 使用同意書、申請憑證 → 下載 SKCOM 元件。先向營業員確認互抵的截止時間、每天可申請幾次、是否收費或課稅 | 尚未實作；目前只在研究階段，不需要 |
 | （選擇性）富邦帳戶、憑證、API 同意書 | 備援行情來源 | 富邦證券開戶 → 簽署 API 服務同意書與風險聲明 → 申請憑證 | 備援收集器未用實帳測試 |

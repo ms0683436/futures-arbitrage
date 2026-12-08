@@ -58,6 +58,7 @@ python/fa/
   session_compare.py day vs night: liquidity, depth, spreads, opportunity frequency/duration,
                     margin lock-up; per-session half-spreads for the trade-based engine
   rec_fubon.py      Fubon Neo recorder (backup source, untested without an account)
+  cloud_data.py     pull GitHub Actions recordings from the private data repo, merge run parts
   calendar_daily.py 2019-2026 calendar-spread study
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs
   us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM taker convergence study (prints and live quotes)
@@ -77,7 +78,7 @@ nohup ./target/release/fa-collector mis > logs/mis.log 2>&1 &   # live books, da
 scripts/run_all.sh
 scripts/collect_live.sh        # long-running: MIS + Shioaji (if .env has SJ_API_KEY/SJ_SEC_KEY) + daily ticks
 # always-on VM (e.g. Google Cloud e2-micro, asia-east1): installs a prebuilt collector,
-# rshioaji and a systemd service running collect_live.sh
+# rshioaji and a systemd service running collect_live.sh (alternative: GitHub Actions, below)
 curl -fsSL https://raw.githubusercontent.com/ms0683436/futures-arbitrage/main/scripts/gcp_setup.sh | bash
 ```
 
@@ -89,10 +90,20 @@ Suggested cron entry for the TAIFEX tick archive, weekdays at 18:00 Taipei time:
 
 The MIS collector writes `data/live/<date>/mis_<session>.csv` (book changes) and
 `polls_<session>.csv` (one row per poll: send/receive time, success). The analyses use the
-poll log to drop stale snapshots. `.github/workflows/collect.yml` can run both collectors
-on GitHub-hosted runners. It is **off by default**: read the notes at the top of the file
-(artifact visibility, TAIFEX data terms) before setting the repository variable
-`COLLECT_MARKET_DATA=true`.
+poll log to drop stale snapshots.
+
+`.github/workflows/collect.yml` records MIS (and Shioaji, if the `SJ_API_KEY`/`SJ_SEC_KEY`
+secrets are set) on GitHub-hosted runners: a day-session run and three overlapping
+night-session runs each weekday, plus the tick archives at 18:20 Taipei. It is **off by
+default**. It never uploads public artifacts; each run pushes gzip parts to a **private**
+data repository (`DATA_REPO` variable, `DATA_REPO_TOKEN` secret: a fine-grained token with
+Contents read/write on that repository only). Enable it with the variable
+`COLLECT_MARKET_DATA=true`, then merge the parts locally:
+
+```
+(cd python && ../.venv/bin/python -m fa.cloud_data <owner>/futures-arbitrage-data)
+./target/release/fa-collector mis-to-md
+```
 
 ## Design choices
 
