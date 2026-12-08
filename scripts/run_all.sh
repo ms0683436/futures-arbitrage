@@ -25,6 +25,9 @@ for s in ['MES=F','MNQ=F','MYM=F']: yahoo(s, '1m', refresh=True)")   # CME micro
 ./target/release/fa-backtest hf --events data/md/mis --out reports/hf_mis
 for s in day night; do ./target/release/fa-backtest hf --events data/md/mis --session $s --out reports/hf_mis_$s; done
 for s in day night; do ./target/release/fa-backtest hf --events data/md/mis --session $s --margin-one-side --out reports/hf_mis_${s}_one_side; done
+if [ -f data/raw/shioaji_ticks/check.json ]; then   # Shioaji historical ticks (python -m fa.sj_history fetch/check first)
+  (cd python && ../$PY -m fa.sj_history build && ../$PY -m fa.sj_history scan)
+fi
 if [ -d data/md/shioaji ]; then
   for s in day night; do ./target/release/fa-backtest hf --events data/md/shioaji --session $s --out reports/hf_shioaji_$s; done
 fi

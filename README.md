@@ -59,6 +59,8 @@ python/fa/
                     margin lock-up; per-session half-spreads for the trade-based engine
   rec_fubon.py      Fubon Neo recorder (backup source, untested without an account)
   cloud_data.py     pull GitHub Actions recordings from the private data repo, merge run parts
+  sj_history.py     Shioaji historical ticks (trade + level-1 bid/ask): fetch with quota guard,
+                    timestamp/month check vs TAIFEX archive, md events, level-1 crossing scan
   calendar_daily.py 2019-2026 calendar-spread study
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs
   us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM taker convergence study (prints and live quotes)
@@ -76,6 +78,8 @@ cargo build --release && cargo test
 ./target/release/fa-collector taifex-ticks                 # run daily (cron) to grow history
 nohup ./target/release/fa-collector mis > logs/mis.log 2>&1 &   # live books, day + night sessions
 scripts/run_all.sh
+uv pip install --python .venv/bin/python rshioaji   # Shioaji historical ticks (keys in .env)
+(cd python && for s in fetch check build scan; do ../.venv/bin/python -m fa.sj_history $s; done)
 scripts/collect_live.sh        # long-running: MIS + Shioaji (if .env has SJ_API_KEY/SJ_SEC_KEY) + daily ticks
 # cloud computer without sudo/systemd (e.g. a ChatGPT dot): records, pushes finished
 # sessions to a private data repo every 30 min, heartbeat in status/<host>.txt

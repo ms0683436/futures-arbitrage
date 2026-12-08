@@ -441,6 +441,11 @@
 
 ### 7.2 拿到資料後的驗證步驟
 
+0. **先做歷史回補**（`python -m fa.sj_history fetch|check|build|scan`）：Shioaji 歷史 Tick 每筆成交附當下第一檔買賣價，可回補 2024-07-29（微台上市）以後的近月 TX/MTX/TMF，事前判準如下：
+   - `check` 先用期交所 30 天逐筆檔核對時間戳與交割月份，對不上就不分析。
+   - 報價只在成交時才有：成交之間出現又消失的機會會漏算；某一腿報價過時又可能多算，所以結果按兩腿報價的時間差（0／100／1000 毫秒）分開列。
+   - 只有第一檔：第一檔量不夠一個單位的事件（`depth_ok = False`）不算可成交。
+   - 若成交密集的時段（日盤 TMF/MTX、TMF/TX，100 毫秒內）扣成本後幾乎沒有機會，就不做長期錄製；若有，錄 1–2 週五檔，量出深度與持續時間後套回歷史事件。
 1. 用 Shioaji 錄 2–4 週近月 TX/MTX/TMF，日盤與夜盤都要。`fa-collector shioaji` 會把兩個時段寫成不同檔案，`run_all.sh` 會分別跑 `hf --session day` 與 `--session night`。
 2. 執行 `fa-backtest hf --events data/md/shioaji --out reports/hf_shioaji`（`run_all.sh` 會自動跑），在 20、50、100、200 毫秒下比較三種下單方式。
 3. 判準（事前定好，不看結果再調整）：
