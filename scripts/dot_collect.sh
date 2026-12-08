@@ -7,6 +7,7 @@
 #   # fill .env: DATA_REPO, DATA_REPO_TOKEN, optional SJ_API_KEY / SJ_SEC_KEY
 #   scripts/dot_collect.sh start        # background: recorders + push every 30 min
 #   scripts/dot_collect.sh status       # heartbeat, row counts, last push
+#   scripts/dot_collect.sh ensure       # for a scheduled check: restart only what is not running
 #   scripts/dot_collect.sh test 10      # 10-minute foreground test, then push everything
 #   scripts/dot_collect.sh stop
 #
@@ -94,6 +95,15 @@ case "${1:-}" in
     shioaji server stop >/dev/null 2>&1
     write_status; cat logs/status.txt
     push env PUSH_LOGS=1 && rm -rf data/live data/md/shioaji
+    ;;
+  ensure)
+    [ -x target/release/fa-collector ] && command -v shioaji >/dev/null || "$0" setup
+    ok=1
+    for p in collect pusher; do
+      [ -f logs/$p.pid ] && kill -0 "$(cat logs/$p.pid)" 2>/dev/null || ok=0
+    done
+    if [ $ok = 1 ]; then echo "ENSURE: already running"; else echo "ENSURE: restarting"; "$0" start; fi
+    write_status; head -2 logs/status.txt; tail -8 logs/status.txt
     ;;
   status)
     write_status; cat logs/status.txt
