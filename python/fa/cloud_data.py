@@ -5,7 +5,7 @@ data repository and merge them back into the layout the backtests read.
     python -m fa.cloud_data --no-pull                         # merge an existing clone only
 
 The data repository holds one gzip part per run (`<name>.r<run>.csv.gz`, see
-scripts/gha_push_data.sh). Runs overlap by design so that a late-starting run does not
+scripts/push_data.sh). Runs overlap by design so that a late-starting run does not
 leave a gap. Parts are ordered by their first timestamp, and each later part only
 contributes rows newer than everything already taken, so the overlap is not counted twice.
 An existing local file (e.g. recorded on your own machine) is merged as one more part.

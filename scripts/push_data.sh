@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pushes this run's recordings to a PRIVATE data repository (called by collect.yml).
+# Pushes recordings to a PRIVATE data repository (scripts/dot_collect.sh, collect.yml).
 # Each run adds its own files, so overlapping runs never overwrite each other:
 #   live/<date>/mis_<session>.r<run>.csv.gz       MIS 5-level snapshots
 #   live/<date>/polls_<session>.r<run>.csv.gz
@@ -9,19 +9,37 @@
 # python -m fa.cloud_data merges the parts back into data/ for the backtests.
 #
 # Env: DATA_REPO (owner/name), DATA_REPO_TOKEN (fine-grained token, Contents: write on that
-# repository only). Only the blob-less tip of the data repo is fetched, so this stays fast as
+# repository only). Options for an always-on recorder:
+#   FINISHED_ONLY=1  only sessions that have ended (day after 14:05, night after 05:20 Taipei)
+#   DELETE_PUSHED=1  delete those local CSVs once the push succeeded (keeps the disk small)
+#   PUSH_LOGS=0      skip logs/*.log
+#   STATUS_FILE=f    also upload f as status/<hostname>.txt (heartbeat, overwritten each time) Only the blob-less tip of the data repo is fetched, so this stays fast as
 # the repository grows.
 set -euo pipefail
 : "${DATA_REPO:?set the DATA_REPO variable}" "${DATA_REPO_TOKEN:?set the DATA_REPO_TOKEN secret}"
 SRC=$(pwd)
-RUN="${GITHUB_RUN_ID:-local$(date +%s)}-${GITHUB_RUN_ATTEMPT:-1}"
+[ -n "${STATUS_FILE:-}" ] && STATUS_FILE=$(realpath "$STATUS_FILE")
+RUN="${GITHUB_RUN_ID:-$(hostname -s 2>/dev/null || echo host)-$(date +%s)}-${GITHUB_RUN_ATTEMPT:-1}"
 W=$(mktemp -d)
 
+finished() { # data path -> true once its session is over
+  local d s
+  d=$(basename "$(dirname "$1")"); s=$(basename "$1" .csv)
+  case $s in
+    *day) [ "$(date +%s)" -gt "$(TZ=Asia/Taipei date -d "$d 14:05" +%s)" ] ;;
+    *night) [ "$(date +%s)" -gt $(( $(TZ=Asia/Taipei date -d "$d 05:20" +%s) + 86400 )) ] ;;
+    *) return 1 ;;
+  esac
+}
+
+mkdir -p "$SRC/data"
 cd "$SRC/data"
-files=()
+files=() pushed_src=()
 while IFS= read -r f; do
   [ -s "$f" ] || continue
   rel=${f#./}
+  if [ "${FINISHED_ONLY:-0}" = 1 ] && ! finished "$rel"; then continue; fi
+  pushed_src+=("$rel")
   dest="${rel%.csv}.r$RUN.csv.gz"
   mkdir -p "$W/$(dirname "$dest")"
   gzip -9c "$f" > "$W/$dest"
@@ -39,10 +57,14 @@ if [ -d raw/taifex_ticks ]; then
   mkdir -p "$W/raw/taifex_ticks"
   for z in raw/taifex_ticks/*.zip; do [ -f "$z" ] && cp "$z" "$W/$z" && ticks+=("$z"); done
 fi
-if [ -d "$SRC/logs" ] && ls "$SRC/logs"/*.log >/dev/null 2>&1; then
+if [ "${PUSH_LOGS:-1}" = 1 ] && [ -d "$SRC/logs" ] && ls "$SRC/logs"/*.log >/dev/null 2>&1; then
   L="logs/$(TZ=Asia/Taipei date +%Y%m%d)/$RUN"
   mkdir -p "$W/$L"
   for l in "$SRC/logs"/*.log; do gzip -9c "$l" > "$W/$L/$(basename "$l").gz"; files+=("$L/$(basename "$l").gz"); done
+fi
+if [ -n "${STATUS_FILE:-}" ] && [ -f "$STATUS_FILE" ]; then
+  mkdir -p "$W/status"; cp "$STATUS_FILE" "$W/status/$(hostname -s 2>/dev/null || echo host).txt"
+  files+=("status/$(hostname -s 2>/dev/null || echo host).txt")
 fi
 [ ${#files[@]} -gt 0 ] || [ ${#ticks[@]} -gt 0 ] || { echo "nothing to push"; exit 0; }
 
@@ -65,9 +87,11 @@ for attempt in 1 2 3 4 5 6; do
   for z in "${ticks[@]}"; do git ls-files --error-unmatch "$z" >/dev/null 2>&1 || add+=("$z"); done
   [ ${#add[@]} -gt 0 ] || { echo "nothing new"; exit 0; }
   git add -- "${add[@]}"
+  git diff --cached --quiet && { echo "nothing changed"; exit 0; }
   git commit -q -m "data: run $RUN (${#add[@]} files)"
   if git push -q origin HEAD:main 2>/dev/null; then
     echo "pushed ${#add[@]} files to $DATA_REPO"
+    if [ "${DELETE_PUSHED:-0}" = 1 ]; then for f in "${pushed_src[@]}"; do rm -f "$SRC/data/$f"; done; fi
     exit 0
   fi
   echo "push rejected (attempt $attempt), retrying"

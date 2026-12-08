@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 mkdir -p logs
 BIN=./target/release/fa-collector
 # build from source when Rust is installed; otherwise use the prebuilt binary (scripts/gcp_setup.sh)
-if command -v cargo >/dev/null; then cargo build --release -q -p fa-collector || exit 1; fi
+if command -v cargo >/dev/null && [ -f Cargo.toml ]; then cargo build --release -q -p fa-collector || [ -x "$BIN" ] || exit 1; fi
 [ -x "$BIN" ] || { echo "missing $BIN (install Rust or run scripts/gcp_setup.sh)" >&2; exit 1; }
 
 loop() { # name, command...

@@ -9,7 +9,7 @@
 #              SJ_API_KEY, SJ_SEC_KEY   optional (SinoPac API key pair); MIS only without them
 #
 # This repository is public, so nothing is uploaded as a workflow artifact (anyone could
-# download it). Recordings go only to the private DATA_REPO (scripts/gha_push_data.sh);
+# download it). Recordings go only to the private DATA_REPO (scripts/push_data.sh);
 # merge them locally with `python -m fa.cloud_data <DATA_REPO>`. Logs here show row counts.
 #
 # Schedule (Taipei time; GitHub may start scheduled runs 5-30 min late or skip one under
@@ -86,4 +86,4 @@ jobs:
         run: scripts/gha_record.sh
       - name: Push to the private data repository
         if: always() && env.DATA_REPO != '' && env.DATA_REPO_TOKEN != ''
-        run: scripts/gha_push_data.sh
+        run: scripts/push_data.sh
