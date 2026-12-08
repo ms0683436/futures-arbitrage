@@ -10,3 +10,6 @@ __pycache__/
 /data/cloud/
 /shioaji.log
 *.log
+.env
+.env.*
+/fa-data-*.zip

@@ -7,7 +7,16 @@
 - 互抵套利（TX/MTX/TMF）用 MIS 0.5 秒五檔與 30 天逐筆成交研究過，**兩個時段都還沒有證明有穩定正期望值**（REPORT §3.5）。
 - 下一步是 **Shioaji 歷史 Tick 回補**（`python/fa/sj_history.py`）：每筆成交附當下第一檔買賣價，可回補 2024-07-29 以後的資料，先判斷機會多不多，再決定要不要長期錄製五檔（REPORT §7.2 第 0 步）。
 - Claude Code 的雲端容器連不上 Shioaji（行情連線用 Solace 協定走 80 埠，容器網路會改壞資料），所以改在本機跑。
-- 已建好金鑰（只勾「行情／資料」與「正式環境」）。尚未確認能否登入成功。
+- 已建好金鑰（只勾「行情／資料」與「正式環境」）。
+
+## 本機進度（2026-12-09）
+
+- 專案在 Windows 的 `Desktop\projects\futures-arbitrage`。Windows 開著 Smart App Control，會擋 pandas、rshioaji 的未簽章 DLL，所以 **Python 一律在 WSL（Ubuntu）執行**：`.venv` 是在 WSL 裡建的 Linux 環境，第 4 節的 `../.venv/bin/python` 寫法照用。repo 設了 `core.autocrlf=false`，`.sh` 才能在 WSL 跑。
+- 正式環境登入成功，R1 = 202612。
+- 盤中用 3 次查詢抓了 2026-12-03 三個合約，`check` 通過：歷史 `ts` 是**台北時間當 UTC 存**（wall），每秒成交量相關 0.97–0.99，R1 月份價格 100% 相符；Shioaji 口數比期交所檔多 0.1–0.3%（可能是價差單的單腳）。
+- 期交所最新一天的逐筆檔分段發布（先夜盤、收盤後補日盤），雲端留下的 `Daily_2026_12_03.zip` 只有夜盤，已重抓；`check` 也改成只比對檔案裡有的盤別。
+- 流量：三個合約一個交易日約 45 MB，每天額度約可補 10 個交易日；從 2024-07-29 補完約需 1–2 個月的每日執行。
+- Rust 尚未安裝；期交所逐筆檔暫時用 Python 重抓（與 `fa-collector taifex-ticks` 同邏輯）。
 
 ## 1. 安裝（只做一次）
 

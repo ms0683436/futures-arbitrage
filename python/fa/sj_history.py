@@ -100,6 +100,13 @@ def session_key(ts_ns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return date.strftime("%Y%m%d").to_numpy(), np.where(day, "day", "night")
 
 
+def naive_session(t) -> np.ndarray:
+    """session_key of naive Taipei timestamps, as one 'YYYYMMDDday' / 'YYYYMMDDnight' id."""
+    ns = pd.DatetimeIndex(t).tz_localize("Asia/Taipei").as_unit("ns").asi8
+    d, s = session_key(ns)
+    return np.char.add(d.astype(str), s.astype(str))
+
+
 def rel(p: Path) -> str:
     try:
         return str(p.relative_to(ROOT))
@@ -243,6 +250,12 @@ def check(a) -> None:
                 ar = arch[(arch["prod"] == prod) & (arch.sec >= lo) & (arch.sec <= hi)]
                 if ar.empty:
                     continue
+                # TAIFEX publishes the newest archive in stages (night part first), so compare
+                # only the sessions the archive actually holds
+                covered = np.unique(naive_session(ar.sec))
+                keep = np.isin(naive_session(sj_vol.index), covered)
+                sj_vol = sj_vol[keep]
+                rec[f"sessions_{mode}"] = ",".join(covered)
                 m = pd.Series(months).mode().iloc[0]
                 ar_m = ar[ar.exp == m]
                 ar_vol = ar_m.groupby("sec").lots.sum()
@@ -256,6 +269,7 @@ def check(a) -> None:
                 rec[f"archive_lots_{mode}"] = int(y.sum())
                 # month check: last price per second vs the archive's months
                 sj_px = pd.Series(d.close.to_numpy(), index=sec).groupby(level=0).last()
+                sj_px = sj_px[np.isin(naive_session(sj_px.index), covered)]
                 for exp, g in ar.groupby("exp"):
                     apx = g.groupby("sec").px.last()
                     common = sj_px.index.intersection(apx.index)
