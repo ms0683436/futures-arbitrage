@@ -33,7 +33,7 @@ loop() { # name, command...
 loop mis $BIN mis --out data/live --interval-ms 500 &
 
 if [ -f .env ] && grep -q '^SJ_API_KEY=..*' .env && command -v shioaji >/dev/null; then
-  set -a; . ./.env; set +a
+  set -a; . <(tr -d '\r' < .env); set +a  # .env saved by Notepad has CRLF line ends
   # works whether `server start` daemonizes or stays in the foreground; `server check`
   # is the watchdog
   shioaji server start --production --no-open >> logs/shioaji-server.log 2>&1 &
