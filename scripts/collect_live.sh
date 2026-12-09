@@ -30,6 +30,14 @@ loop() { # name, command...
   done
 }
 
+trading_now() { # TAIFEX day 08:45-13:45 / night 15:00-05:00 Taipei, minus 5 min at each end
+  local wd hm
+  wd=$(TZ=Asia/Taipei date +%u)                  # 1 = Monday
+  hm=$((10#$(TZ=Asia/Taipei date +%H%M)))
+  if [ "$wd" -le 5 ] && { { [ "$hm" -ge 850 ] && [ "$hm" -lt 1340 ]; } || [ "$hm" -ge 1505 ]; }; then return 0; fi
+  [ "$wd" -ge 2 ] && [ "$wd" -le 6 ] && [ "$hm" -lt 455 ]  # night session after midnight (Tue-Sat)
+}
+
 loop mis $BIN mis --out data/live --interval-ms 500 &
 
 if [ -f .env ] && grep -q '^SJ_API_KEY=..*' .env && command -v shioaji >/dev/null; then
@@ -37,8 +45,23 @@ if [ -f .env ] && grep -q '^SJ_API_KEY=..*' .env && command -v shioaji >/dev/nul
   # works whether `server start` daemonizes or stays in the foreground; `server check`
   # is the watchdog
   shioaji server start --production --no-open >> logs/shioaji-server.log 2>&1 &
-  (while true; do
+  # The server's link to SinoPac can drop while its local API still answers `server check`
+  # (2026-12-09 14:04: "Connection reset by peer", no data for the next session). So also
+  # restart it when no Shioaji file has grown for 3 min in trading hours. The wait between
+  # such restarts doubles up to 30 min, so a holiday (no data at all) costs a few restarts only.
+  (backoff=180; last_kick=0
+   while true; do
      sleep 60
+     if trading_now && ! find data/md/shioaji -name '*.csv' -mmin -3 2>/dev/null | grep -q .; then
+       now=$(date +%s)
+       if [ $((now - last_kick)) -ge "$backoff" ]; then
+         echo "[$(date -u +%FT%TZ)] no Shioaji data for 3 min in trading hours: restarting the server" >> logs/shioaji-server.log
+         shioaji server stop >/dev/null 2>&1; pkill -f '[s]hioaji server start'; sleep 2
+         last_kick=$now; backoff=$((backoff * 2 > 1800 ? 1800 : backoff * 2))
+       fi
+     else
+       backoff=180
+     fi
      shioaji server check >/dev/null 2>&1 || shioaji server start --production --no-open >> logs/shioaji-server.log 2>&1 &
    done) &
   sleep 20
