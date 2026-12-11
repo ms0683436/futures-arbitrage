@@ -14,7 +14,7 @@ use anyhow::{bail, Context, Result};
 use fa_core::md::{self, MdEvent, LV};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -125,12 +125,10 @@ impl Sink {
     fn write(&mut self, e: &MdEvent) -> Result<()> {
         let p = file_for(&self.out, e.ts_exch);
         if self.cur.as_ref().map_or(true, |(c, _)| *c != p) {
-            fs::create_dir_all(p.parent().unwrap())?;
-            let new = !p.exists();
-            let mut w = BufWriter::new(OpenOptions::new().create(true).append(true).open(&p)?);
-            if new {
-                writeln!(w, "{}", md::HEADER)?;
+            if let Some((_, w)) = self.cur.as_mut() {
+                w.flush()?;
             }
+            let w = BufWriter::new(crate::open_csv(&p, md::HEADER)?);
             self.cur = Some((p, w));
         }
         let w = &mut self.cur.as_mut().unwrap().1;

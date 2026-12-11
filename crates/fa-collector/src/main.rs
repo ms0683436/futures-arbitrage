@@ -89,6 +89,49 @@ enum Cmd {
     },
 }
 
+/// Open a CSV file for appending, writing `header` when it is new or empty. A collector killed
+/// mid-write leaves a partial last line, and the next run would glue its first row onto it,
+/// so the file is first cut back to its last complete line.
+pub(crate) fn open_csv(path: &std::path::Path, header: &str) -> Result<fs::File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if fs::metadata(path).map_or(false, |m| m.len() > 0) {
+        trim_partial_line(path)?;
+    }
+    let empty = fs::metadata(path).map_or(true, |m| m.len() == 0);
+    let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+    if empty {
+        writeln!(f, "{header}")?;
+    }
+    Ok(f)
+}
+
+fn trim_partial_line(path: &std::path::Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = OpenOptions::new().read(true).write(true).open(path)?;
+    let len = f.metadata()?.len();
+    let mut end = len;
+    let mut buf = vec![0u8; 64 * 1024];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let chunk = &mut buf[..(end - start) as usize];
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(chunk)?;
+        if let Some(i) = chunk.iter().rposition(|&b| b == b'\n') {
+            let keep = start + i as u64 + 1;
+            if keep < len {
+                eprintln!("[csv] {}: dropped a partial last line ({} bytes)", path.display(), len - keep);
+                f.set_len(keep)?;
+            }
+            return Ok(());
+        }
+        end = start;
+    }
+    f.set_len(0)?; // no complete line at all
+    Ok(())
+}
+
 fn tw_now() -> DateTime<FixedOffset> {
     Utc::now().with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap())
 }
@@ -237,14 +280,8 @@ async fn run_mis(out: PathBuf, interval_ms: u64, minutes: u64) -> Result<()> {
         // from "no data" and measure request round-trip (an upper bound on quote staleness
         // added by the transport; MIS's own publication cadence is ~0.5-0.7 s on top).
         {
-            let dir = out.join(&tdate);
-            fs::create_dir_all(&dir)?;
-            let path = dir.join(format!("polls_{tag}.csv"));
-            let new = !path.exists();
-            let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
-            if new {
-                writeln!(f, "sent_ns,recv_ns,ok,n_quotes")?;
-            }
+            let path = out.join(&tdate).join(format!("polls_{tag}.csv"));
+            let mut f = open_csv(&path, "sent_ns,recv_ns,ok,n_quotes")?;
             let n = resp.as_ref().ok().and_then(|v| v["RtData"]["QuoteList"].as_array().map(|a| a.len())).unwrap_or(0);
             writeln!(f, "{sent_ns},{recv_ns},{},{n}", resp.is_ok() as u8)?;
         }
@@ -252,11 +289,7 @@ async fn run_mis(out: PathBuf, interval_ms: u64, minutes: u64) -> Result<()> {
             Ok(v) => {
                 let dir = out.join(&tdate);
                 let path = dir.join(format!("mis_{tag}.csv"));
-                let new = !path.exists();
-                let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
-                if new {
-                    writeln!(f, "recv_ns,symbol,{}", FIELDS.join(","))?;
-                }
+                let mut f = open_csv(&path, &format!("recv_ns,symbol,{}", FIELDS.join(",")))?;
                 for q in v["RtData"]["QuoteList"].as_array().into_iter().flatten() {
                     let sym = q["SymbolID"].as_str().unwrap_or("").to_string();
                     let vals: Vec<String> = FIELDS
@@ -373,5 +406,28 @@ async fn main() -> Result<()> {
             }
             a => anyhow::bail!("unknown action {a} (cost|fetch)"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_csv_drops_partial_last_line() {
+        let dir = std::env::temp_dir().join(format!("fa_open_csv_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let p = dir.join("a.csv");
+        writeln!(open_csv(&p, "h1,h2").unwrap(), "1,2").unwrap();
+        // a killed writer left half a row
+        OpenOptions::new().append(true).open(&p).unwrap().write_all(b"3,").unwrap();
+        writeln!(open_csv(&p, "h1,h2").unwrap(), "5,6").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "h1,h2\n1,2\n5,6\n");
+        // nothing but a partial header: start over with the header
+        let q = dir.join("b.csv");
+        fs::write(&q, "h1,").unwrap();
+        writeln!(open_csv(&q, "h1,h2").unwrap(), "7,8").unwrap();
+        assert_eq!(fs::read_to_string(&q).unwrap(), "h1,h2\n7,8\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
