@@ -62,6 +62,7 @@ python/fa/
   sj_history.py     Shioaji historical ticks (trade + level-1 bid/ask): fetch with quota guard,
                     timestamp/month check vs TAIFEX archive, md events, level-1 crossing scan
   calendar_daily.py 2019-2026 calendar-spread study
+  bayesian_tx.py    TX sign prediction (1/5/15/30m), walk-forward calibration & bar cost checks
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs
   us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM taker convergence study (prints and live quotes)
   unf_mm.py         SPF/UNF/UDF market-making: causal fair price, integer micro hedge, FX, capital
@@ -111,6 +112,18 @@ Contents read/write on that repository only). Enable it with the variable
 (cd python && ../.venv/bin/python -m fa.cloud_data <owner>/futures-arbitrage-data)
 ./target/release/fa-collector mis-to-md
 ```
+
+## Offline TX probability study
+
+With `data/processed/bars_60s.csv` from `fa-backtest bars` (at least 16 trading dates):
+
+```bash
+(cd python && ../.venv/bin/python -m fa.bayesian_tx)
+(cd python && ../.venv/bin/python -m unittest discover -s tests -v)
+```
+
+See [H5: Bayesian TX](reports/BAYESIAN_TX.md) for the date-pinned run, clock, costs,
+reserve protocol and limitations. No new data source, API keys or live process required.
 
 ## Design choices
 
