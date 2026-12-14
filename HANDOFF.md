@@ -2,6 +2,24 @@
 
 研究內容與結論在 `reports/REPORT.md`，程式說明在 `README.md`。這份文件只記錄「從雲端搬到本機」後要做的事與目前進度。全程只用行情與模擬，**禁止實際下單**。
 
+## 最新狀態（2026-12-14）：判準不通過，已停止錄製
+
+- 第 4 節的計畫已做完：歷史回補 31 個交易日、Shioaji 毫秒五檔錄了日盤 3 盤、夜盤 3 盤。延遲 20 毫秒以上幾乎全部虧損，事前判準（100 毫秒、base 成本為正）不通過。結果寫在 REPORT §0 與 §7.2。
+- 長期錄製已停止，也不再往前回補到 2024-07-29。剩下沒排除的是「掛單排隊再對沖」與「主機代管」，都要另外立題。
+- 錄到的資料只在本機，不在 git：`data/md/shioaji/`（毫秒五檔，**無法重新下載**，建議備份）、`data/md/shioaji_hist/`（歷史 Tick，可重抓但受每日流量限制）、`data/live/`（同時段的 MIS）。
+- Rust 已裝在 WSL（`~/.cargo/bin`），`cargo build --release` 會建 `fa-collector` 與 `fa-backtest`。Windows 端沒有 Rust。
+- 要重新錄製時，在 WSL 的專案根目錄執行：
+  ```
+  export PATH="$PWD/.venv/bin:$HOME/.cargo/bin:$PATH"; bash scripts/collect_live.sh
+  ```
+  - 交易時段 3 分鐘沒有 Shioaji 資料就會重啟 Shioaji 伺服器（遇過本機連線還在、上游已斷的情況）。
+  - 收集器重啟時會先刪掉 CSV 最後不完整的一行，關機或強制停止不會弄壞檔案。
+  - `.env` 用 Windows 換行（CRLF）也可以，讀取時會去掉 `\r`。
+  - 停止：`pkill -f "[c]ollect_live.sh"; pkill -f "[f]a-collector"; pkill -f "[s]hioaji server start"`。
+- 補歷史 Tick：`bash scripts/sj_backfill.sh --start YYYY-MM-DD`，會等到非交易時段才抓，抓完自動跑 `check`、`build`、`scan`。
+- 延遲與單腿風險模擬：`cd python && ../.venv/bin/python -m fa.leg_sim --scen low --waits 0,20,50,100,200 --delays 0,10,20,50,100`（→ `reports/leg_sim/`）。事件驅動模擬：`./target/release/fa-backtest hf --events data/md/shioaji --session day --out reports/hf_shioaji_day`（夜盤約 20 分鐘）。
+- `logs/shioaji-server.log` 可能含金鑰，不要整份貼出或上傳。
+
 ## 目前進度（2026-12-08）
 
 - 互抵套利（TX/MTX/TMF）用 MIS 0.5 秒五檔與 30 天逐筆成交研究過，**兩個時段都還沒有證明有穩定正期望值**（REPORT §3.5）。
@@ -16,7 +34,7 @@
 - 盤中用 3 次查詢抓了 2026-12-03 三個合約，`check` 通過：歷史 `ts` 是**台北時間當 UTC 存**（wall），每秒成交量相關 0.97–0.99，R1 月份價格 100% 相符；Shioaji 口數比期交所檔多 0.1–0.3%（可能是價差單的單腳）。
 - 期交所最新一天的逐筆檔分段發布（先夜盤、收盤後補日盤），雲端留下的 `Daily_2026_12_03.zip` 只有夜盤，已重抓；`check` 也改成只比對檔案裡有的盤別。
 - 流量：三個合約一個交易日約 45 MB，每天額度約可補 10 個交易日；從 2024-07-29 補完約需 1–2 個月的每日執行。
-- Rust 尚未安裝；期交所逐筆檔暫時用 Python 重抓（與 `fa-collector taifex-ticks` 同邏輯）。
+- 當時 Rust 尚未安裝，期交所逐筆檔暫時用 Python 重抓（與 `fa-collector taifex-ticks` 同邏輯）；之後已裝在 WSL（見最新狀態）。
 
 ## 1. 安裝（只做一次）
 

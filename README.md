@@ -61,6 +61,8 @@ python/fa/
   cloud_data.py     pull GitHub Actions recordings from the private data repo, merge run parts
   sj_history.py     Shioaji historical ticks (trade + level-1 bid/ask): fetch with quota guard,
                     timestamp/month check vs TAIFEX archive, md events, level-1 crossing scan
+  leg_sim.py        latency / leg-risk simulation on recorded 5-level books: IOC both legs,
+                    chase the missing leg at market, optional wait before acting
   calendar_daily.py 2019-2026 calendar-spread study
   cross_market.py   TX vs NQ/ES lead-lag, TX vs NQ/ES/SOX daily pairs
   us_index_arb.py   SPF/UNF/UDF vs ES/NQ/YM taker convergence study (prints and live quotes)
